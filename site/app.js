@@ -1,176 +1,231 @@
 (() => {
-  const SCENARIOS = {
-    news: {
-      badge: "Hidden VirtualDisplay #14 · Portrait",
-      res: "1080×2160 @420dpi",
-      notif: "Step 4/30 · Skipping [AD] cards & writing summary to Keep on Display #14",
-      tag: "STEP 4",
-      cmd: 'scroll(down) + scratchpad_append("AI chip breakthrough...") -> Google Keep',
+  const MODES = {
+    som: {
+      title: "VIRTUAL DISPLAY #14 · PORTRAIT",
+      meta: "1080×2160 · imePolicy=2 (HIDE)",
+      step: "STEP 04",
+      cmd: 'type_text([03], cleanPlainText) -> Google Keep',
+      lat: "6ms",
       html: `
-        <div class="som-card">
-          <span class="som-badge">[1] TAP</span>
-          <div class="som-title">Global AI Hardware Summit Announces Next-Gen Edge NPU</div>
-          <div class="som-meta">Captured to Working Memory · Ad-free</div>
-        </div>
-        <div class="som-card ad">
-          <span class="som-badge">[2] AD · SKIPPED</span>
-          <div class="som-title">Sponsored · Limited-Time Cloud Storage Promo</div>
-          <div class="som-meta">Auto-tagged [AD] by UiNodeFilter — never clicked</div>
-        </div>
-        <div class="som-card input">
-          <span class="som-badge">[3] EDIT · SET_TEXT</span>
-          <div class="som-title">Google Keep · Daily Digest (Clean Plain Text)</div>
-          <div class="som-meta">Markdown stripped cleanly · Keyboard suppressed via IME HIDE</div>
+        <div class="som-list">
+          <div class="som-item target">
+            <div>
+              <div class="som-txt"><span class="som-id">[01]</span>Next-gen mobile NPU benchmarked at 45 TOPS</div>
+              <div class="som-sub">Saved to Working Memory · clean headline</div>
+            </div>
+            <span class="som-tag">TAP</span>
+          </div>
+          <div class="som-item ad">
+            <div>
+              <div class="som-txt"><span class="som-id">[02]</span>Sponsored · Cloud backup promo</div>
+              <div class="som-sub">Auto-filtered by UiNodeFilter</div>
+            </div>
+            <span class="som-tag">AD · SKIP</span>
+          </div>
+          <div class="som-item write">
+            <div>
+              <div class="som-txt"><span class="som-id">[03]</span>Google Keep · Daily Briefing</div>
+              <div class="som-sub">Injected via display-scoped SET_TEXT · zero keyboard popup</div>
+            </div>
+            <span class="som-tag">EDIT</span>
+          </div>
         </div>
       `
     },
-    vision: {
-      badge: "Hidden VirtualDisplay #14 · Landscape",
-      res: "1600×900 @320dpi",
-      notif: "Step 12/60 · Pure-Vision 0..1000 Grid active (Auto-Battle wait 25s)",
-      tag: "VISION",
-      cmd: 'tap_xy(880, 860) -> Challenge · Auto-Battle ON · wait(25000ms)',
+    grid: {
+      title: "VIRTUAL DISPLAY #14 · LANDSCAPE",
+      meta: "1600×900 · 60fps throttled (320ms)",
+      step: "VISION",
+      cmd: "tap_xy(880, 840) -> Start · wait(25000ms)",
+      lat: "8ms",
       html: `
-        <div class="grid-canvas">
-          <div class="grid-overlay"></div>
-          <div class="grid-axis-top">
-            <span>200</span><span>400</span><span>600</span><span>800</span>
-          </div>
-          <div class="grid-axis-left">
-            <span>200</span><span>500</span><span>800</span>
-          </div>
-          <div class="hud-pill hud-tl">3D Canvas · 0 A11y Nodes</div>
-          <div class="hud-pill hud-tr">AUTO 2x · 60fps Throttled</div>
-          <div class="hud-pill hud-br">Start Challenge</div>
-          <div class="tap-ring" aria-hidden="true"></div>
+        <div class="vision-box">
+          <div class="vision-lines"></div>
+          <div class="axis-x"><span>200</span><span>400</span><span>600</span><span>800</span></div>
+          <div class="axis-y"><span>200</span><span>500</span><span>800</span></div>
+          <div class="reticle" aria-hidden="true"></div>
+          <div class="vision-hud">PURE_VISION_GAME_MODE · 0 A11y nodes · tap_xy(880, 840)</div>
         </div>
       `
     },
-    multiturn: {
-      badge: "Hidden VirtualDisplay #14 · Parked Live",
-      res: "5-min Warm Keep-Alive",
-      notif: "Turn 2 resumed on exact live frame — zero app reload",
-      tag: "TURN 2",
-      cmd: 'continueSession(runId) -> reused live Display #14 + scratchpad(6 notes)',
+    resume: {
+      title: "VIRTUAL DISPLAY #14 · PARKED LIVE",
+      meta: "Warm keep-alive · 4m 52s remaining",
+      step: "TURN 02",
+      cmd: "continueSession(runId) -> reused live Display #14",
+      lat: "0ms boot",
       html: `
-        <div class="turn-card">
-          <div class="turn-head"><span>Turn 1 · Completed</span><span>14 steps</span></div>
-          <div>Collected 6 clean headlines and drafted the summary in Google Keep.</div>
-        </div>
-        <div class="turn-card live">
-          <div class="turn-head"><span>Turn 2 · Continuing on Live Display #14</span><span>Zero Reboot</span></div>
-          <div>User follow-up: "Add a 1-line TL;DR at the top and translate to English."<br/><strong>Status:</strong> Reusing open Keep note directly on parked screen.</div>
+        <div class="resume-stack">
+          <div class="resume-row">
+            <div class="resume-meta"><span>TURN 1 · COMPLETED</span><span>14 steps · 6 notes</span></div>
+            Compiled news digest and drafted note inside Google Keep.
+          </div>
+          <div class="resume-row active">
+            <div class="resume-meta"><span>TURN 2 · LIVE FOLLOW-UP</span><span>REUSED DISPLAY #14</span></div>
+            "Add a 2-line executive TL;DR at the top and save." — resumed directly on the open note without restarting the app.
+          </div>
         </div>
       `
     }
   };
 
-  const ARCH_LAYERS = {
-    ui: {
-      title: "01. Obsidian Glass Console & Instant Entrypoints",
-      summary: "Adaptive Jetpack Compose UI designed for both candybar phones and wide foldables/tablets, plus zero-friction triggers from anywhere in Android.",
-      chips: ["ConsoleScreen.kt", "QuickAskActivity.kt", "QuickAskTileService.kt", "RichTextBlock.kt", "SettingsScreen.kt"],
-      bullets: [
-        "Responsive layout (>= 660dp): persistent left Task History Rail + live hidden-screen peek + multi-turn conversation cards.",
-        "Instant invocation via Android Quick Settings Tile, App Shortcut, Share Menu (ACTION_SEND), and bilingual (中/En) voice input.",
-        "Native Markdown renderer in-app + automatic plain-text Markdown cleaning when typing into Keep, Notes, or chat apps."
-      ]
+  const CODE_SNIPPETS = {
+    vd: {
+      path: "stealth/VirtualDisplayUserService.kt",
+      url: "https://github.com/Sin991114/tapuseai/blob/main/app/src/main/java/com/tapuseai/stealth/VirtualDisplayUserService.kt",
+      note: "<strong>Why this matters:</strong> Android 13–16 enforces UID/package matching on <code>createVirtualDisplay</code> and routes virtual display IMEs onto Display #0 by default. Wrapping <code>com.android.shell</code> + calling <code>setDisplayImePolicy(id, 2)</code> solves both cleanly without root.",
+      code: `<span class="cm">// Satisfy Android 13–16 DisplayManager package-to-UID enforcement (uid=2000)</span>
+<span class="kw">val</span> ctx = <span class="kw">if</span> (Process.myUid() == Process.SHELL_UID) {
+    baseCtx.<span class="fn">createPackageContext</span>(<span class="str">"com.android.shell"</span>, Context.CONTEXT_IGNORE_SECURITY)
+} <span class="kw">else</span> baseCtx
+
+<span class="cm">// Independent power group + tear down tasks on removal (never spill to Display #0)</span>
+<span class="kw">val</span> flags = FLAG_OWN_CONTENT_ONLY <span class="kw">or</span> FLAG_SUPPORTS_TOUCH <span class="kw">or</span>
+    FLAG_DESTROY_CONTENT_ON_REMOVAL <span class="kw">or</span> FLAG_TRUSTED <span class="kw">or</span>
+    FLAG_OWN_DISPLAY_GROUP <span class="kw">or</span> FLAG_ALWAYS_UNLOCKED
+
+<span class="kw">val</span> created = dm.<span class="fn">createVirtualDisplay</span>(<span class="str">"TapUseAI-Stealth"</span>, w, h, dpi, reader.surface, flags)
+<span class="fn">suppressImeOnDisplay</span>(created.display.displayId) <span class="cm">// IWindowManager.setDisplayImePolicy(id, HIDE)</span>`
     },
-    brain: {
-      title: "02. Stateful Multi-Turn AgentRuntime & Pluggable Brain",
-      summary: "Decouples decision-making from Android actuation via AgentBrain & DeviceDriver so Phase 1 on-device LLMs and Phase 2 remote WebSocket hubs share one driver.",
-      chips: ["AgentRuntime.kt", "OnDeviceBrain.kt", "RemoteMacBrain.kt", "LlmProvider.kt", "TaskHistoryRepository.kt"],
-      bullets: [
-        "Observe → Think → Scratchpad → Act loop with Working Memory, rolling action trace, and CURRENT_LOCAL_TIME grounding.",
-        "Multi-turn continuation passes previous turns, summary, and scratchpad while keeping the hidden VirtualDisplay parked for 5 minutes.",
-        "BYOK support for Google Gemini, Anthropic Claude, and OpenRouter with AES-256-GCM EncryptedSharedPreferences."
-      ]
+    som: {
+      path: "perception/SomRenderer.kt",
+      url: "https://github.com/Sin991114/tapuseai/blob/main/app/src/main/java/com/tapuseai/perception/SomRenderer.kt",
+      note: "<strong>Why this matters:</strong> 3D Unity &amp; OpenGL apps expose zero Accessibility nodes. Automatically falling back to a <code>0..1000</code> cyan coordinate ruler grid (with 50-unit edge ticks) lets vision LLMs click small HUD buttons accurately.",
+      code: `<span class="kw">fun</span> <span class="fn">renderWithCoordinateGrid</span>(sourceBitmap: Bitmap, maxLongEdge: Int = 1280): String {
+    <span class="kw">val</span> working = <span class="fn">scaleToMutableArgb8888</span>(sourceBitmap, maxLongEdge)
+    <span class="kw">val</span> canvas = Canvas(working)
+
+    <span class="kw">for</span> (n <span class="kw">in</span> 100..900 <span class="kw">step</span> 100) {
+        <span class="kw">val</span> x = working.width * (n / 1000f)
+        <span class="kw">val</span> y = working.height * (n / 1000f)
+        canvas.<span class="fn">drawLine</span>(x, 0f, x, working.height.toFloat(), <span class="kw">if</span> (n == 500) centerPaint <span class="kw">else</span> linePaint)
+        canvas.<span class="fn">drawLine</span>(0f, y, working.width.toFloat(), y, <span class="kw">if</span> (n == 500) centerPaint <span class="kw">else</span> linePaint)
+        <span class="fn">drawMarginCoordinateBadge</span>(canvas, n.toString(), x, y)
+    }
+    <span class="kw">return</span> <span class="fn">compressToBase64Jpeg</span>(working, quality = 82)
+}`
     },
-    perception: {
-      title: "03. Hybrid Perception (SoM + Pure-Vision 0..1000 Grid)",
-      summary: "Automatically adapts between structured UI trees for native apps and pure-vision coordinate grids for Unity / OpenGL / canvas apps.",
-      chips: ["ScreenObserver.kt", "UiNodeFilter.kt", "SomRenderer.kt", "CoordinateMapper.kt", "GameModeUtils.kt"],
-      bullets: [
-        "Display-scoped accessibility collection via getWindowsOnAllDisplays().get(displayId) with TapUseAI self-window exclusion.",
-        "Propagates [AD] / Sponsored / Promoted markers down subtrees so agents never click or summarize advertisements.",
-        "Switches automatically to 1600×900 landscape + 1280×720 cyan 0..1000 coordinate ruler grid whenever Accessibility returns 0 elements."
-      ]
+    runtime: {
+      path: "brain/AgentRuntime.kt",
+      url: "https://github.com/Sin991114/tapuseai/blob/main/app/src/main/java/com/tapuseai/brain/AgentRuntime.kt",
+      note: "<strong>Why this matters:</strong> Destroying the VirtualDisplay on every turn completion kills resident apps. Parking the live display for 5 minutes lets users redirect or continue half-finished tasks on the exact same frame.",
+      code: `<span class="kw">val</span> canReuseParkedDriver = isContinuing &amp;&amp;
+    wantsStealth &amp;&amp;
+    activeStealthDriver != <span class="kw">null</span> &amp;&amp;
+    activeStealthSessionId == runId &amp;&amp;
+    activeStealthDriver!!.<span class="fn">isDisplayAlive</span>()
+
+<span class="kw">val</span> continuation = existingRun?.let { prev ->
+    SessionContinuation(
+        originalGoal = prev.goal,
+        previousTurns = prev.<span class="fn">effectiveTurns</span>(),
+        initialScratchpad = prev.scratchpad,
+        startingStepOffset = prev.steps.size,
+        turnIndex = nextTurnIndex,
+        liveScreenReused = canReuseParkedDriver
+    )
+}`
     },
-    stealth: {
-      title: "04. Shizuku VirtualDisplay & Display-Scoped Input IPC",
-      summary: "Zero-root shell-privilege (uid=2000) UserService over AIDL that isolates background execution away from your physical phone screen.",
-      chips: ["VirtualDisplayUserService.kt", "IVirtualDisplayService.aidl", "ShizukuBridge.kt", "VirtualDisplayDriver.kt"],
-      bullets: [
-        "Wraps Context with com.android.shell to satisfy Android 13–16 VirtualDisplay UID ownership enforcement.",
-        "Combines OWN_DISPLAY_GROUP + ALWAYS_UNLOCKED + DESTROY_CONTENT_ON_REMOVAL + IWindowManager.setDisplayImePolicy(HIDE).",
-        "Drains 60fps ImageReader frames with 320ms decode throttling and injects sub-10ms touch/swipe events via IInputManager reflection."
-      ]
+    protocol: {
+      path: "brain/AgentBrain.kt",
+      url: "https://github.com/Sin991114/tapuseai/blob/main/app/src/main/java/com/tapuseai/brain/AgentBrain.kt",
+      note: "<strong>Why this matters:</strong> Decoupling perception/actuation (<code>DeviceDriver</code>) from reasoning (<code>AgentBrain</code>) lets the same Android binary run standalone over 5G today and connect to a multi-device Mac/Cloud WebSocket hub in Phase 2.",
+      code: `<span class="kw">interface</span> <span class="fn">DeviceDriver</span> {
+    <span class="kw">suspend fun</span> <span class="fn">observe</span>(includeScreenshot: Boolean): ScreenObservation
+    <span class="kw">suspend fun</span> <span class="fn">execute</span>(
+        action: AgentAction,
+        observation: ScreenObservation,
+        preferAdjacentSplit: Boolean
+    ): ActionResult
+}
+
+<span class="kw">interface</span> <span class="fn">AgentBrain</span> {
+    <span class="kw">val</span> label: String
+    <span class="kw">suspend fun</span> <span class="fn">run</span>(goal: String)
+}`
     }
   };
 
-  // Scenario tabs
-  const tabs = document.querySelectorAll(".demo-tab");
-  const viewport = document.getElementById("sim-viewport");
-  const vdBadge = document.getElementById("sim-vd-badge");
-  const vdRes = document.getElementById("sim-vd-res");
-  const notifStatus = document.getElementById("sim-notif-status");
-  const traceTag = document.getElementById("sim-trace-tag");
-  const traceCmd = document.getElementById("sim-trace-cmd");
+  // Hero stage mode switching
+  const segBtns = document.querySelectorAll(".seg-btn");
+  const vdTitle = document.getElementById("vd-title");
+  const vdMeta = document.getElementById("vd-meta");
+  const viewport = document.getElementById("stealth-viewport");
+  const telStep = document.getElementById("tel-step");
+  const telCmd = document.getElementById("tel-cmd");
+  const telLat = document.getElementById("tel-lat");
 
-  function renderScenario(key) {
-    const s = SCENARIOS[key];
-    if (!s || !viewport) return;
-    vdBadge.textContent = s.badge;
-    vdRes.textContent = s.res;
-    notifStatus.textContent = s.notif;
-    traceTag.textContent = s.tag;
-    traceCmd.textContent = s.cmd;
-    viewport.innerHTML = s.html;
-    tabs.forEach((btn) => {
-      const active = btn.dataset.scenario === key;
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-selected", String(active));
+  function setMode(key) {
+    const m = MODES[key];
+    if (!m || !viewport) return;
+    vdTitle.textContent = m.title;
+    vdMeta.textContent = m.meta;
+    telStep.textContent = m.step;
+    telCmd.textContent = m.cmd;
+    telLat.textContent = m.lat;
+    viewport.innerHTML = m.html;
+    segBtns.forEach((b) => {
+      const on = b.dataset.mode === key;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", String(on));
     });
   }
 
-  tabs.forEach((btn) => btn.addEventListener("click", () => renderScenario(btn.dataset.scenario)));
-  renderScenario("news");
+  segBtns.forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
+  setMode("som");
 
-  // Architecture inspector
-  const layerBtns = document.querySelectorAll(".arch-layer");
-  const inspector = document.getElementById("arch-inspector");
-
-  function renderLayer(key) {
-    const data = ARCH_LAYERS[key];
-    if (!data || !inspector) return;
-    inspector.innerHTML = `
-      <h3>${data.title}</h3>
-      <p>${data.summary}</p>
-      <div class="chip-list">
-        ${data.chips.map((c) => `<span class="tech-chip">${c}</span>`).join("")}
-      </div>
-      <ul class="detail-list">
-        ${data.bullets.map((b) => `<li>${b}</li>`).join("")}
-      </ul>
-    `;
-    layerBtns.forEach((btn) => btn.classList.toggle("active", btn.dataset.layer === key));
+  // X-Ray layer toggle (Physical Display #0 vs Hidden VirtualDisplay #14)
+  const deck = document.getElementById("hardware-deck");
+  const xrayBtn = document.getElementById("xray-toggle");
+  const xrayLabel = document.getElementById("xray-label");
+  if (deck && xrayBtn && xrayLabel) {
+    xrayBtn.addEventListener("click", () => {
+      const next = deck.dataset.xray !== "true";
+      deck.dataset.xray = String(next);
+      xrayBtn.setAttribute("aria-pressed", String(next));
+      xrayLabel.textContent = next ? "X-Ray: Hidden #14" : "Viewing: Physical #0";
+    });
   }
 
-  layerBtns.forEach((btn) => btn.addEventListener("click", () => renderLayer(btn.dataset.layer)));
-  renderLayer("ui");
+  // IDE Code Inspector
+  const fileBtns = document.querySelectorAll(".ide-file");
+  const idePath = document.getElementById("ide-path");
+  const ideLink = document.getElementById("ide-gh-link");
+  const ideCode = document.getElementById("ide-code");
+  const ideNote = document.getElementById("ide-note");
 
-  // Copy Quick Start snippet
-  const copyBtn = document.getElementById("copy-qs-btn");
-  const qsCode = document.getElementById("qs-code");
-  if (copyBtn && qsCode) {
+  function setFile(key) {
+    const f = CODE_SNIPPETS[key];
+    if (!f || !ideCode) return;
+    idePath.textContent = f.path;
+    ideLink.href = f.url;
+    ideCode.innerHTML = f.code;
+    ideNote.innerHTML = f.note;
+    fileBtns.forEach((b) => {
+      const on = b.dataset.file === key;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", String(on));
+    });
+  }
+
+  fileBtns.forEach((b) => b.addEventListener("click", () => setFile(b.dataset.file)));
+  setFile("vd");
+
+  // Copy Quick Start
+  const copyBtn = document.getElementById("copy-btn");
+  if (copyBtn) {
     copyBtn.addEventListener("click", async () => {
+      const cmd = [
+        "git clone https://github.com/Sin991114/tapuseai.git",
+        "cd tapuseai",
+        "./gradlew testDebugUnitTest assembleDebug",
+        "adb install -r app/build/outputs/apk/debug/app-debug.apk"
+      ].join("\n");
       try {
-        await navigator.clipboard.writeText(qsCode.textContent || "");
-        copyBtn.textContent = "Copied!";
+        await navigator.clipboard.writeText(cmd);
+        copyBtn.textContent = "Copied";
         setTimeout(() => { copyBtn.textContent = "Copy"; }, 1800);
-      } catch (_) {
-        copyBtn.textContent = "Select & Copy";
-      }
+      } catch (_) {}
     });
   }
 
@@ -179,11 +234,13 @@
     .then((r) => (r.ok ? r.json() : null))
     .then((repo) => {
       if (!repo || typeof repo.stargazers_count !== "number") return;
-      const count = repo.stargazers_count;
-      const navCount = document.getElementById("nav-star-count");
-      const heroCount = document.getElementById("hero-star-count");
-      if (navCount) navCount.textContent = String(count);
-      if (heroCount) heroCount.textContent = `${count} ★`;
+      if (repo.stargazers_count > 0) {
+        const count = String(repo.stargazers_count);
+        const navStars = document.getElementById("nav-stars");
+        const heroStars = document.getElementById("hero-stars");
+        if (navStars) navStars.textContent = `★ ${count}`;
+        if (heroStars) heroStars.textContent = `★ ${count}`;
+      }
     })
     .catch(() => {});
 })();

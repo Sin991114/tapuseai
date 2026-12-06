@@ -3,410 +3,451 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>TapUseAI — Open-Source Computer Use for Android</title>
-  <meta name="description" content="Open-source Computer Use agent for Android 11+. Runs natively over 4G/5G with zero USB, zero ADB, and zero root inside a hidden VirtualDisplay — your main screen stays 100% yours." />
+  <title>TapUseAI — Invisible Computer Use for Android</title>
+  <meta name="description" content="Open-source Computer Use agent for Android 11+. Runs natively over 4G/5G with zero USB, zero ADB, and zero root inside a hidden Shizuku VirtualDisplay." />
   <meta property="og:title" content="TapUseAI — Invisible Computer Use for Android" />
-  <meta property="og:description" content="Zero USB, zero ADB, zero root. Autonomous Android AI agent running inside a hidden Shizuku VirtualDisplay with Set-of-Mark, 0..1000 Pure-Vision Grid, and multi-turn parked sessions." />
+  <meta property="og:description" content="Zero USB, zero ADB, zero root. Runs autonomous Android agents inside a hidden VirtualDisplay so your screen stays 100% yours." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://tapuseai.com" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="ambient-bg" aria-hidden="true"></div>
+  <!-- Subtle architectural dot/grid backdrop -->
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-vignette" aria-hidden="true"></div>
 
-  <!-- Navigation -->
-  <header class="nav-wrap">
-    <nav class="container nav">
-      <a class="brand" href="#">
-        <span class="brand-mark" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-            <rect x="3" y="4" width="10" height="16" rx="2.5" stroke="#38BDF8" stroke-width="2"/>
-            <rect x="11" y="4" width="10" height="16" rx="2.5" fill="#10B981" fill-opacity="0.2" stroke="#10B981" stroke-width="2"/>
-            <circle cx="16" cy="12" r="2" fill="#10B981"/>
-          </svg>
-        </span>
-        <span class="brand-name">TapUseAI</span>
-        <span class="version-pill">v0.6.0</span>
+  <!-- Minimalist Sticky Header -->
+  <header class="header">
+    <div class="container header-inner">
+      <a class="logo" href="#">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="2.5" y="3.5" width="9.5" height="17" rx="2.5" stroke="#FAFAFA" stroke-opacity="0.38" stroke-width="1.6"/>
+          <rect x="11.5" y="3.5" width="10" height="17" rx="2.5" fill="#121316" stroke="#FAFAFA" stroke-width="1.6"/>
+          <circle cx="16.5" cy="12" r="2" fill="#10B981"/>
+        </svg>
+        <span class="logo-text">TapUseAI</span>
       </a>
 
-      <div class="nav-links">
-        <a href="#demo">Live Simulation</a>
-        <a href="#engineering">Engineering</a>
-        <a href="#architecture">Architecture</a>
-        <a href="#quickstart">Quick Start</a>
+      <nav class="nav" aria-label="Primary">
+        <a href="#stealth">Stealth Display</a>
+        <a href="#internals">Code Internals</a>
+        <a href="#compare">Compare</a>
+        <a href="#install">Quick Start</a>
         <a href="https://github.com/Sin991114/tapuseai/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Docs</a>
-      </div>
+      </nav>
 
-      <div class="nav-actions">
-        <a class="btn btn-ghost btn-sm" href="https://github.com/Sin991114/tapuseai" target="_blank" rel="noopener">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <div class="header-cta">
+        <a class="btn-outline btn-sm" href="https://github.com/Sin991114/tapuseai" target="_blank" rel="noopener">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
             <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.38 7.86 10.9.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.8 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.7 5.39-5.27 5.68.41.36.78 1.07.78 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
           </svg>
-          <span>Star</span>
-          <span class="star-count" id="nav-star-count">GitHub</span>
+          <span>GitHub</span>
+          <span class="pill-count" id="nav-stars">MIT</span>
         </a>
-        <a class="btn btn-primary btn-sm" href="https://github.com/Sin991114/tapuseai/releases/latest" target="_blank" rel="noopener">
-          Download APK
+        <a class="btn-solid btn-sm" href="https://github.com/Sin991114/tapuseai/releases/latest" target="_blank" rel="noopener">
+          Download v0.6.0
         </a>
       </div>
-    </nav>
+    </div>
   </header>
 
   <main>
-    <!-- Hero -->
+    <!-- Asymmetric Hardware Hero -->
     <section class="hero container">
-      <div class="hero-copy">
-        <div class="eyebrow">
-          <span class="pulse-dot"></span>
-          <span>Open-Source MIT · Kotlin · Android 11–16</span>
-        </div>
+      <div class="hero-left">
+        <a class="release-tag" href="https://github.com/Sin991114/tapuseai/releases/tag/v0.6.0" target="_blank" rel="noopener">
+          <span class="live-dot"></span>
+          <span>v0.6.0 · Open-Source Android Computer Use</span>
+          <span class="arrow">→</span>
+        </a>
 
         <h1>
-          Computer Use for Android.<br />
-          <span class="gradient-text">Invisible by Design.</span>
+          Computer use for Android.<br />
+          <span class="h1-muted">Invisible by design.</span>
         </h1>
 
-        <p class="hero-lead">
-          Run autonomous multimodal AI agents directly on any Android phone or foldable over <strong>4G/5G</strong> — with <strong>zero USB cable, zero ADB tether, and zero root</strong>. Powered by a hidden Shizuku <code>VirtualDisplay</code>, TapUseAI finishes multi-app tasks silently in the background while your physical screen stays 100% yours.
+        <p class="lead">
+          Native Kotlin agent that runs untethered over 4G/5G with zero USB, zero ADB, and zero root. TapUseAI spawns an isolated hidden <code>VirtualDisplay</code> via Shizuku so agents operate apps in the background while your screen stays completely yours.
         </p>
 
-        <div class="hero-cta">
-          <a class="btn btn-primary btn-lg" href="https://github.com/Sin991114/tapuseai" target="_blank" rel="noopener">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <div class="hero-actions">
+          <a class="btn-solid btn-md" href="https://github.com/Sin991114/tapuseai/releases/latest" target="_blank" rel="noopener">
+            Download APK
+            <span class="btn-sub">v0.6.0</span>
+          </a>
+          <a class="btn-outline btn-md" href="https://github.com/Sin991114/tapuseai" target="_blank" rel="noopener">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
             </svg>
             <span>Star on GitHub</span>
-            <span class="cta-badge" id="hero-star-count">Open Source</span>
+            <span class="pill-count" id="hero-stars">MIT</span>
           </a>
-          <a class="btn btn-secondary btn-lg" href="https://github.com/Sin991114/tapuseai/releases/latest" target="_blank" rel="noopener">
-            Download v0.6.0 APK
-          </a>
-          <a class="btn btn-ghost btn-lg" href="https://github.com/Sin991114/tapuseai/fork" target="_blank" rel="noopener">
-            Fork Repo →
-          </a>
+          <a class="btn-text btn-md" href="#internals">Inspect source →</a>
         </div>
 
-        <div class="hero-metrics">
-          <div class="metric">
-            <span class="metric-val">0</span>
-            <span class="metric-label">USB / Root Required</span>
-          </div>
-          <div class="metric">
-            <span class="metric-val">&lt;10ms</span>
-            <span class="metric-label">IInputManager Touch IPC</span>
-          </div>
-          <div class="metric">
-            <span class="metric-val">0.0%</span>
-            <span class="metric-label">Idle Shizuku CPU</span>
-          </div>
-          <div class="metric">
-            <span class="metric-val">3</span>
-            <span class="metric-label">BYOK Providers (Gemini / Claude / OR)</span>
-          </div>
+        <div class="spec-row">
+          <span>Android 11–16</span>
+          <span class="sep">/</span>
+          <span>Gemini · Claude · OpenRouter</span>
+          <span class="sep">/</span>
+          <span>Keystore AES-256</span>
+          <span class="sep">/</span>
+          <span>MIT License</span>
         </div>
       </div>
 
-      <!-- Interactive Dual-Display Visual Simulator -->
-      <div class="demo-stage" id="demo">
-        <div class="demo-tabs" role="tablist" aria-label="Stealth VirtualDisplay scenarios">
-          <button class="demo-tab active" role="tab" aria-selected="true" data-scenario="news">
-            1. Stealth News → Keep
-          </button>
-          <button class="demo-tab" role="tab" aria-selected="false" data-scenario="vision">
-            2. Pure-Vision 0..1000 Grid
-          </button>
-          <button class="demo-tab" role="tab" aria-selected="false" data-scenario="multiturn">
-            3. Multi-Turn Parked Resume
+      <!-- Layered Hardware Stage: Physical Display #0 + X-Ray Hidden VirtualDisplay #14 -->
+      <div class="hero-right">
+        <div class="stage-controls">
+          <div class="seg-control" role="tablist" aria-label="Agent mode">
+            <button class="seg-btn active" role="tab" aria-selected="true" data-mode="som">Set-of-Mark</button>
+            <button class="seg-btn" role="tab" aria-selected="false" data-mode="grid">0..1000 Grid</button>
+            <button class="seg-btn" role="tab" aria-selected="false" data-mode="resume">Parked Resume</button>
+          </div>
+          <button class="xray-toggle" id="xray-toggle" type="button" aria-pressed="true">
+            <span class="live-dot"></span>
+            <span id="xray-label">X-Ray: Hidden #14</span>
           </button>
         </div>
 
-        <div class="dual-screen-grid">
-          <!-- Physical Display #0 -->
-          <div class="device-frame physical">
-            <div class="device-topbar">
-              <span class="status-pill sky">Physical Display #0 · Yours</span>
-              <span class="mono-dim">Uninterrupted</span>
+        <div class="hardware-deck" id="hardware-deck" data-xray="true">
+          <!-- Back Layer: User's Physical Display #0 -->
+          <div class="device-shell front-shell">
+            <div class="shell-bar">
+              <span class="mono-xs">19:42</span>
+              <span class="shell-tag">DISPLAY #0 · PHYSICAL</span>
+              <span class="mono-xs">5G · 94%</span>
             </div>
-            <div class="physical-body">
-              <div class="mock-app-header">
-                <div class="mock-avatar"></div>
+            <div class="shell-content physical-screen">
+              <div class="pill-banner">
+                <span class="live-dot"></span>
+                <span>TapUseAI running on hidden Display #14</span>
+                <span class="mono-xs muted">STOP</span>
+              </div>
+              <div class="reader-article">
+                <span class="reader-kicker">YOUR FOREGROUND APP</span>
+                <div class="reader-title">Read, reply, or lock your phone undisturbed.</div>
+                <p class="reader-p">Display #14 runs in its own isolated DisplayGroup with <code>imePolicy = HIDE</code>. Background taps, scrolls, and text input never steal focus or pop a keyboard onto your screen.</p>
+                <div class="reader-meta">
+                  <span>Zero focus hijack</span>
+                  <span>Zero IME leak</span>
+                  <span>Zero task spill</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Front / Active Layer: Hidden VirtualDisplay #14 -->
+          <div class="device-shell stealth-shell" id="stealth-shell">
+            <div class="shell-bar">
+              <span class="mono-xs emerald-text" id="vd-title">VIRTUAL DISPLAY #14</span>
+              <span class="mono-xs muted" id="vd-meta">1080×2160 · imePolicy=2</span>
+            </div>
+            <div class="stealth-viewport" id="stealth-viewport">
+              <!-- Rendered cleanly by app.js -->
+            </div>
+            <div class="telemetry-bar">
+              <span class="tel-pill" id="tel-step">STEP 04</span>
+              <span class="tel-cmd" id="tel-cmd">scroll(down) + scratchpad_append(1)</span>
+              <span class="tel-lat" id="tel-lat">6ms</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Full-Width Hairline Metrics Strip -->
+    <section class="metrics-strip">
+      <div class="container metrics-grid">
+        <div class="metric-cell">
+          <div class="metric-num">0</div>
+          <div class="metric-name">USB cables or root needed</div>
+          <div class="metric-desc">Runs untethered over mobile 4G/5G</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-num">&lt;10<span class="unit">ms</span></div>
+          <div class="metric-name">Direct touch injection</div>
+          <div class="metric-desc">Display-scoped <code>IInputManager</code> IPC</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-num">0.0<span class="unit">%</span></div>
+          <div class="metric-name">Idle Shizuku CPU load</div>
+          <div class="metric-desc">320ms throttled <code>ImageReader</code> drain</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-num">5<span class="unit">min</span></div>
+          <div class="metric-name">Parked display keep-alive</div>
+          <div class="metric-desc">Follow-ups resume on the exact frame</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Editorial Feature Pillars (Clean 3-Row Architectural Layout) -->
+    <section class="section container" id="stealth">
+      <div class="section-header">
+        <span class="kicker">ARCHITECTURE</span>
+        <h2>Engineered for real Android internals,<br /><span class="muted">not brittle UI macros.</span></h2>
+      </div>
+
+      <div class="pillars">
+        <!-- Pillar 1 -->
+        <div class="pillar-row">
+          <div class="pillar-text">
+            <span class="pillar-index">01 / ISOLATION</span>
+            <h3>Stealth VirtualDisplay without root</h3>
+            <p>
+              A Shizuku <code>uid=2000</code> UserService over AIDL creates a trusted hidden display wrapped in <code>com.android.shell</code> context to satisfy Android 13–16 ownership checks. Soft keyboard leaks are silenced at the WindowManager layer via <code>setDisplayImePolicy(id, HIDE)</code>, and <code>DESTROY_CONTENT_ON_REMOVAL</code> guarantees zero app spillover when closing.
+            </p>
+            <ul class="clean-list">
+              <li>Independent <code>OWN_DISPLAY_GROUP</code> + <code>ALWAYS_UNLOCKED</code> flags</li>
+              <li><code>getWindowsOnAllDisplays()</code> strictly scoped to virtual <code>displayId</code></li>
+              <li>60fps-safe <code>ImageReader</code> drain prevents SurfaceFlinger stalls &amp; GC churn</li>
+            </ul>
+          </div>
+          <div class="pillar-visual">
+            <div class="schematic">
+              <div class="sch-node">
+                <div class="sch-head"><span>Display #0</span><span class="mono-xs muted">Physical User</span></div>
+                <div class="sch-body">Foreground apps untouched · IME locked to user</div>
+              </div>
+              <div class="sch-divider">
+                <span>DisplayManager / WindowManager Isolation Boundary</span>
+              </div>
+              <div class="sch-node active">
+                <div class="sch-head"><span class="emerald-text">Display #14</span><span class="mono-xs">uid=2000 AIDL</span></div>
+                <div class="sch-tags">
+                  <code>TRUSTED</code>
+                  <code>OWN_DISPLAY_GROUP</code>
+                  <code>IME_POLICY_HIDE</code>
+                  <code>DESTROY_ON_REMOVAL</code>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pillar 2 -->
+        <div class="pillar-row reverse">
+          <div class="pillar-text">
+            <span class="pillar-index">02 / PERCEPTION</span>
+            <h3>Hybrid Set-of-Mark + 0..1000 Pure-Vision Grid</h3>
+            <p>
+              For native Android apps, TapUseAI prunes Accessibility trees, strips its own window, propagates <code>[AD]</code>/Sponsored badges down subtrees, and draws numbered Set-of-Mark boxes on compact 5G-ready JPEGs.
+            </p>
+            <p>
+              When a 3D Unity, Vulkan, or canvas app exposes zero Accessibility nodes, it automatically switches the hidden display to <code>1600×900</code> landscape and renders a razor-sharp <code>0..1000</code> cyan ruler grid for pinpoint <code>tap_xy</code> execution.
+            </p>
+          </div>
+          <div class="pillar-visual">
+            <div class="dual-mini">
+              <div class="mini-panel">
+                <div class="mini-label">NATIVE APPS · SOM</div>
+                <div class="mini-som-box"><span>[01]</span> Top headline · TAP</div>
+                <div class="mini-som-box muted-box"><span>[AD]</span> Sponsored · SKIPPED</div>
+                <div class="mini-som-box ok-box"><span>[03]</span> Keep note · SET_TEXT</div>
+              </div>
+              <div class="mini-panel">
+                <div class="mini-label">3D CANVAS · 0..1000 GRID</div>
+                <div class="mini-grid-box">
+                  <div class="mini-crosshair"></div>
+                  <span class="mini-coord">tap_xy(880, 840)</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pillar 3 -->
+        <div class="pillar-row">
+          <div class="pillar-text">
+            <span class="pillar-index">03 / RUNTIME</span>
+            <h3>Multi-turn sessions &amp; Phase 2 fleet protocol</h3>
+            <p>
+              Agents don't reset when a turn ends. Every session persists its turns, Working Memory (<code>scratchpad</code>), and step trace in atomic JSON while keeping the hidden VirtualDisplay parked warm for 5 minutes — so follow-up instructions pick up on the exact live frame.
+            </p>
+            <p>
+              Because <code>AgentBrain</code> is cleanly decoupled from <code>DeviceDriver</code>, the exact same Kotlin driver supports both Phase 1 on-device BYOK loops and Phase 2 outbound WebSocket multi-phone orchestration (<code>RemoteMacBrain</code>).
+            </p>
+          </div>
+          <div class="pillar-visual">
+            <div class="flow-diagram">
+              <div class="flow-step">
+                <span class="flow-dot"></span>
                 <div>
-                  <div class="mock-title">Your Active App</div>
-                  <div class="mock-sub">Reading, chatting, or browsing normally</div>
+                  <strong>Turn 1 · Observe → Scratchpad → Act</strong>
+                  <span>Accumulates clean facts across scrolls &amp; apps</span>
                 </div>
               </div>
-              <div class="mock-lines">
-                <div class="mock-line w-90"></div>
-                <div class="mock-line w-75"></div>
-                <div class="mock-line w-85"></div>
-                <div class="mock-line w-60"></div>
-              </div>
-              <div class="mock-notif">
-                <span class="pulse-dot"></span>
-                <div class="mock-notif-text">
-                  <strong>TapUseAI Running Silently</strong>
-                  <span id="sim-notif-status">Step 4/30 · Collecting clean headlines on Display #14</span>
+              <div class="flow-line"></div>
+              <div class="flow-step">
+                <span class="flow-dot emerald"></span>
+                <div>
+                  <strong>Display #14 Parked Warm (5m TTL)</strong>
+                  <span>Target app stays resident · zero cold restart</span>
                 </div>
               </div>
-              <div class="ime-shield">
-                <span>IME Policy = HIDE (2)</span>
-                <span>Zero keyboard popups on Display #0</span>
+              <div class="flow-line"></div>
+              <div class="flow-step">
+                <span class="flow-dot"></span>
+                <div>
+                  <strong>Turn 2 · Follow-Up / Redirect</strong>
+                  <span>Inherits turns, scratchpad &amp; live frame immediately</span>
+                </div>
               </div>
-            </div>
-          </div>
-
-          <!-- Hidden VirtualDisplay #14 -->
-          <div class="device-frame virtual">
-            <div class="device-topbar">
-              <span class="status-pill emerald" id="sim-vd-badge">Hidden VirtualDisplay #14 · Portrait</span>
-              <span class="mono-dim" id="sim-vd-res">1080×2160 @420dpi</span>
-            </div>
-            <div class="virtual-viewport" id="sim-viewport">
-              <!-- Populated & animated by app.js -->
-            </div>
-            <div class="virtual-trace">
-              <span class="trace-tag" id="sim-trace-tag">STEP 4</span>
-              <code id="sim-trace-cmd">scroll(down) + scratchpad_append("Top AI headline...")</code>
             </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Engineering Deep Cuts Bento -->
-    <section class="section container" id="engineering">
-      <div class="section-head">
-        <span class="section-kicker">SYSTEMS ENGINEERING</span>
-        <h2>Built on real Android internals, not fragile macros.</h2>
-        <p>Every hard edge case of Android 11–16 multi-display automation solved cleanly in native Kotlin.</p>
+    <!-- Real Kotlin Code Inspector (High Signal for Engineers & Interviewers) -->
+    <section class="section container" id="internals">
+      <div class="section-header">
+        <span class="kicker">SOURCE INTERNALS</span>
+        <h2>Read the real Kotlin underneath.</h2>
+        <p class="section-sub">Inspect the actual system boundaries implemented in <code>Sin991114/tapuseai</code>.</p>
       </div>
 
-      <div class="bento-grid">
-        <article class="card">
-          <div class="card-icon emerald">VD</div>
-          <h3>Zero-Root Stealth VirtualDisplay</h3>
-          <p>
-            Runs an isolated Shizuku <code>uid=2000</code> UserService over AIDL. Wraps <code>com.android.shell</code> package context for Android 13–16 ownership checks, applies <code>DESTROY_CONTENT_ON_REMOVAL</code> so background apps never spill onto Display #0, and isolates power via <code>OWN_DISPLAY_GROUP</code>.
-          </p>
-        </article>
-
-        <article class="card">
-          <div class="card-icon sky">IME</div>
-          <h3>Zero Keyboard Hijacking</h3>
-          <p>
-            Android defaults secondary displays to <code>FALLBACK_DISPLAY</code>, popping soft keyboards onto your main screen. TapUseAI invokes <code>IWindowManager.setDisplayImePolicy(id, HIDE)</code> and injects multilingual Unicode via display-scoped <code>ACTION_SET_TEXT</code>.
-          </p>
-        </article>
-
-        <article class="card">
-          <div class="card-icon amber">SoM</div>
-          <h3>Hybrid SoM + 0..1000 Vision Grid</h3>
-          <p>
-            Prunes display-scoped Accessibility trees (<code>windowsOnAllDisplays</code>) with automatic <code>[AD]</code>/Sponsored tagging and Set-of-Mark boxes. When a 3D Unity/WebGL canvas exposes 0 nodes, seamlessly switches to <code>1600×900</code> landscape with a cyan <code>0..1000</code> coordinate ruler grid.
-          </p>
-        </article>
-
-        <article class="card">
-          <div class="card-icon purple">MT</div>
-          <h3>Multi-Turn + 5-Min Parked Keep-Alive</h3>
-          <p>
-            Follow-ups continue inside the same thread — inheriting prior turns, Working Memory <code>scratchpad</code>, and step history while keeping the hidden <code>VirtualDisplay</code> warm for 5 minutes so apps resume on the exact live frame with zero reboot.
-          </p>
-        </article>
-
-        <article class="card">
-          <div class="card-icon rose">60fps</div>
-          <h3>GC-Safe Frame Capture &amp; Sub-10ms IPC</h3>
-          <p>
-            Drains <code>ImageReader</code> continuously so SurfaceFlinger never stalls while throttling RGBA-to-Bitmap decoding to 320ms to avoid 300MB/s GC churn on 60fps 3D apps. Dispatches touch/swipe directly via <code>IInputManager.injectInputEvent</code>.
-          </p>
-        </article>
-
-        <article class="card">
-          <div class="card-icon emerald">WSS</div>
-          <h3>BYOK Keystore + Phase 2 Fleet Bridge</h3>
-          <p>
-            API keys for Gemini, Claude, and OpenRouter are encrypted at rest in Android Keystore (<code>EncryptedSharedPreferences</code>). Decoupled <code>DeviceDriver</code> ↔ <code>AgentBrain</code> JSON protocol ships with <code>RemoteMacBrain</code> WSS ready for multi-phone orchestration.
-          </p>
-        </article>
-      </div>
-    </section>
-
-    <!-- Interactive Architecture Explorer -->
-    <section class="section container" id="architecture">
-      <div class="section-head">
-        <span class="section-kicker">CLEAN ARCHITECTURE</span>
-        <h2>Decoupled Brain, Perception &amp; Execution Layers</h2>
-        <p>Click any layer below to inspect the exact Kotlin components and Android APIs underneath.</p>
-      </div>
-
-      <div class="arch-layout">
-        <div class="arch-stack" role="list">
-          <button class="arch-layer active" data-layer="ui">
-            <span class="layer-num">01</span>
-            <div>
-              <strong>Control Surface &amp; UX</strong>
-              <span>Jetpack Compose · Quick Settings Tile · Bilingual Voice · Rich Markdown</span>
-            </div>
+      <div class="ide-frame">
+        <div class="ide-sidebar" role="tablist" aria-label="Source files">
+          <div class="ide-sidebar-title">app/src/main/java/com/tapuseai</div>
+          <button class="ide-file active" role="tab" aria-selected="true" data-file="vd">
+            <span class="file-dot"></span>stealth/VirtualDisplayUserService.kt
           </button>
-          <button class="arch-layer" data-layer="brain">
-            <span class="layer-num">02</span>
-            <div>
-              <strong>Stateful AgentRuntime &amp; Brain</strong>
-              <span>OnDeviceBrain (BYOK) · RemoteMacBrain (Phase 2 WSS) · Multi-Turn History</span>
-            </div>
+          <button class="ide-file" role="tab" aria-selected="false" data-file="som">
+            <span class="file-dot"></span>perception/SomRenderer.kt
           </button>
-          <button class="arch-layer" data-layer="perception">
-            <span class="layer-num">03</span>
-            <div>
-              <strong>Hybrid Perception Pipeline</strong>
-              <span>ScreenObserver · UiNodeFilter · CoordinateMapper · SomRenderer</span>
-            </div>
+          <button class="ide-file" role="tab" aria-selected="false" data-file="runtime">
+            <span class="file-dot"></span>brain/AgentRuntime.kt
           </button>
-          <button class="arch-layer" data-layer="stealth">
-            <span class="layer-num">04</span>
-            <div>
-              <strong>Stealth VirtualDisplay &amp; Input IPC</strong>
-              <span>Shizuku AIDL (uid=2000) · DisplayManager · ImageReader · IInputManager</span>
-            </div>
+          <button class="ide-file" role="tab" aria-selected="false" data-file="protocol">
+            <span class="file-dot"></span>brain/AgentBrain.kt
           </button>
         </div>
-
-        <div class="arch-inspector" id="arch-inspector">
-          <!-- Populated dynamically by app.js -->
+        <div class="ide-main">
+          <div class="ide-topbar">
+            <span class="mono-xs" id="ide-path">stealth/VirtualDisplayUserService.kt</span>
+            <a class="ide-link" id="ide-gh-link" href="https://github.com/Sin991114/tapuseai/blob/main/app/src/main/java/com/tapuseai/stealth/VirtualDisplayUserService.kt" target="_blank" rel="noopener">View on GitHub ↗</a>
+          </div>
+          <pre class="ide-code"><code id="ide-code"></code></pre>
+          <div class="ide-note" id="ide-note"></div>
         </div>
       </div>
     </section>
 
-    <!-- Comparison Table -->
-    <section class="section container">
-      <div class="section-head">
-        <span class="section-kicker">COMPARISON</span>
-        <h2>Why developers fork TapUseAI</h2>
+    <!-- Clean Minimalist Comparison -->
+    <section class="section container" id="compare">
+      <div class="section-header">
+        <span class="kicker">COMPARISON</span>
+        <h2>Built to leave the laptop behind.</h2>
       </div>
-      <div class="table-wrap">
-        <table class="compare-table">
+
+      <div class="table-card">
+        <table>
           <thead>
             <tr>
-              <th>Feature</th>
-              <th class="col-tapuse">TapUseAI</th>
-              <th>USB / ADB Agents</th>
+              <th>Capability</th>
+              <th class="hl-col">TapUseAI</th>
+              <th>USB / ADB Frameworks</th>
               <th>Cloud Emulators</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td>Runs untethered on 4G/5G</td>
-              <td class="col-tapuse yes">Native on-device</td>
-              <td class="no">Breaks away from PC</td>
-              <td>Requires cloud VM</td>
+              <td>Untethered 4G/5G execution</td>
+              <td class="hl-col">Native on-device</td>
+              <td class="dim">Requires host PC</td>
+              <td class="dim">Cloud latency</td>
             </tr>
             <tr>
-              <td>Physical screen stays free</td>
-              <td class="col-tapuse yes">Hidden VirtualDisplay</td>
-              <td class="no">Hijacks Display #0</td>
-              <td>Separate device only</td>
+              <td>Physical screen remains free</td>
+              <td class="hl-col">Hidden VirtualDisplay #14</td>
+              <td class="dim">Hijacks Display #0</td>
+              <td class="dim">Remote device only</td>
             </tr>
             <tr>
-              <td>Root required</td>
-              <td class="col-tapuse yes">Zero root (Shizuku)</td>
+              <td>Zero root requirement</td>
+              <td class="hl-col">Shizuku shell UID</td>
               <td>Zero root</td>
-              <td>Custom ROM / VM</td>
+              <td class="dim">Custom emulator image</td>
             </tr>
             <tr>
-              <td>3D / Unity pure-vision support</td>
-              <td class="col-tapuse yes">1600×900 + 0..1000 Grid</td>
-              <td>Varies</td>
-              <td>Slow streaming lag</td>
+              <td>3D / Unity pure-vision canvas</td>
+              <td class="hl-col">1600×900 + 0..1000 grid</td>
+              <td class="dim">Partial</td>
+              <td class="dim">High frame lag</td>
             </tr>
             <tr>
               <td>Multi-turn session resume</td>
-              <td class="col-tapuse yes">5-min parked live screen</td>
-              <td class="no">Usually stateless</td>
-              <td>Manual snapshots</td>
+              <td class="hl-col">5-min parked live screen</td>
+              <td class="dim">Stateless runs</td>
+              <td class="dim">Manual snapshots</td>
             </tr>
             <tr>
-              <td>Cost &amp; Privacy</td>
-              <td class="col-tapuse yes">MIT + Local Keystore BYOK</td>
+              <td>Credentials &amp; cost</td>
+              <td class="hl-col">MIT · Local Keystore BYOK</td>
               <td>Open source</td>
-              <td class="no">Monthly SaaS lock-in</td>
+              <td class="dim">Monthly SaaS lock-in</td>
             </tr>
           </tbody>
         </table>
       </div>
     </section>
 
-    <!-- Quick Start -->
-    <section class="section container" id="quickstart">
-      <div class="section-head">
-        <span class="section-kicker">QUICK START</span>
-        <h2>Up and running in 3 minutes.</h2>
-      </div>
-
-      <div class="steps-grid">
-        <div class="step-card">
-          <span class="step-badge">Step 1</span>
-          <h3>Install APK or Build Source</h3>
-          <p>Grab the latest APK from GitHub Releases or compile locally with JDK 17 + Android SDK 35.</p>
-          <div class="code-box">
-            <pre><code id="qs-code">git clone https://github.com/Sin991114/tapuseai.git
-cd tapuseai
-./gradlew testDebugUnitTest assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk</code></pre>
-            <button class="copy-btn" id="copy-qs-btn" type="button">Copy</button>
+    <!-- Quick Start Terminal -->
+    <section class="section container" id="install">
+      <div class="install-grid">
+        <div class="install-copy">
+          <span class="kicker">GET STARTED</span>
+          <h2>Running in 3 minutes.</h2>
+          <p class="section-sub">
+            Install the prebuilt APK from GitHub Releases, or compile cleanly from source with the bundled Gradle Wrapper.
+          </p>
+          <ol class="install-steps">
+            <li><strong>Install APK</strong> on any Android 11+ phone, foldable, or tablet.</li>
+            <li><strong>Add your API key</strong> (Gemini, Claude, or OpenRouter — encrypted via Android Keystore).</li>
+            <li><strong>Authorize Shizuku</strong> for Stealth background displays, and trigger tasks from the Console, Quick Settings Tile, or voice.</li>
+          </ol>
+          <div class="install-btns">
+            <a class="btn-solid btn-md" href="https://github.com/Sin991114/tapuseai/releases/latest" target="_blank" rel="noopener">Download v0.6.0 APK</a>
+            <a class="btn-outline btn-md" href="https://github.com/Sin991114/tapuseai/fork" target="_blank" rel="noopener">Fork on GitHub</a>
           </div>
         </div>
 
-        <div class="step-card">
-          <span class="step-badge">Step 2</span>
-          <h3>Connect API Key &amp; Shizuku</h3>
-          <p>
-            Open <strong>Settings</strong>, paste your <strong>Gemini</strong>, <strong>Claude</strong>, or <strong>OpenRouter</strong> key (encrypted in Android Keystore), grant <strong>Shizuku</strong> for Stealth VirtualDisplay, and enable Accessibility for multilingual input.
-          </p>
-        </div>
-
-        <div class="step-card">
-          <span class="step-badge">Step 3</span>
-          <h3>Trigger Anywhere &amp; Follow Up</h3>
-          <p>
-            Launch from the Console, <strong>Quick Settings Tile</strong>, Share menu, or bilingual voice input. Keep using your phone while TapUseAI finishes invisibly — and send follow-ups right inside the live parked session.
-          </p>
-        </div>
-      </div>
-
-      <!-- Bottom CTA -->
-      <div class="cta-banner">
-        <div>
-          <h2>Ready to build on top of TapUseAI?</h2>
-          <p>Star the repo to follow Phase 2 Multi-Device Hub development, or fork it to plug in your own vision model and custom workflows.</p>
-        </div>
-        <div class="cta-banner-actions">
-          <a class="btn btn-primary btn-lg" href="https://github.com/Sin991114/tapuseai" target="_blank" rel="noopener">
-            Star Sin991114/tapuseai
-          </a>
-          <a class="btn btn-secondary btn-lg" href="https://github.com/Sin991114/tapuseai/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">
-            Read Architecture Doc
-          </a>
+        <div class="terminal-card">
+          <div class="terminal-bar">
+            <div class="dots" aria-hidden="true"><span></span><span></span><span></span></div>
+            <span class="mono-xs muted">build &amp; deploy</span>
+            <button class="copy-pill" id="copy-btn" type="button">Copy</button>
+          </div>
+          <pre class="terminal-body"><code id="terminal-code"><span class="t-prompt">$</span> git clone https://github.com/Sin991114/tapuseai.git
+<span class="t-prompt">$</span> cd tapuseai
+<span class="t-prompt">$</span> ./gradlew testDebugUnitTest assembleDebug
+<span class="t-dim"># BUILD SUCCESSFUL · 6 unit test suites passed</span>
+<span class="t-prompt">$</span> adb install -r app/build/outputs/apk/debug/app-debug.apk
+<span class="t-ok">Success</span></code></pre>
         </div>
       </div>
     </section>
   </main>
 
-  <footer class="footer container">
-    <div class="footer-left">
-      <span class="brand-name">TapUseAI</span>
-      <span class="footer-meta">MIT License · Open-Source Android Computer Use Framework</span>
-    </div>
-    <div class="footer-links">
-      <a href="https://github.com/Sin991114/tapuseai" target="_blank" rel="noopener">GitHub</a>
-      <a href="https://github.com/Sin991114/tapuseai/releases" target="_blank" rel="noopener">Releases</a>
-      <a href="https://github.com/Sin991114/tapuseai/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
-      <a href="https://github.com/Sin991114/tapuseai/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a>
-      <a href="https://github.com/Sin991114/tapuseai/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <span class="logo-text">TapUseAI</span>
+        <span class="muted">MIT License · Built in Kotlin for Android 11–16</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/Sin991114/tapuseai" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/Sin991114/tapuseai/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/Sin991114/tapuseai/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Architecture</a>
+        <a href="https://github.com/Sin991114/tapuseai/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a>
+        <a href="https://github.com/Sin991114/tapuseai/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
+      </div>
     </div>
   </footer>
 
