@@ -1,0 +1,160 @@
+package com.tapuseai.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+
+enum class ProviderType(val displayName: String) {
+    GEMINI("Google Gemini"),
+    CLAUDE("Anthropic Claude"),
+    OPENROUTER("OpenRouter")
+}
+
+enum class ExecutionMode(val displayName: String, val subtitle: String) {
+    STANDARD("Standard Screen", "Accessibility only — uses main or split screen"),
+    STEALTH_VIRTUAL_DISPLAY("Stealth Background", "Shizuku VirtualDisplay — never hijacks your screen")
+}
+
+enum class VoiceLanguage(val label: String, val primaryTag: String, val extraTags: Array<String>) {
+    ZH_EN("中/En", "zh-CN", arrayOf("en-SG", "en-US")),
+    EN_ZH("EN", "en-SG", arrayOf("zh-CN", "en-US")),
+    SYSTEM("Auto", "", arrayOf("zh-CN", "en-SG", "en-US"))
+}
+
+data class AgentSettings(
+    val provider: ProviderType = ProviderType.GEMINI,
+    val executionMode: ExecutionMode = ExecutionMode.STEALTH_VIRTUAL_DISPLAY,
+    val voiceLanguage: VoiceLanguage = VoiceLanguage.ZH_EN,
+    val geminiApiKey: String = "",
+    val geminiModel: String = DEFAULT_GEMINI_MODEL,
+    val claudeApiKey: String = "",
+    val claudeModel: String = DEFAULT_CLAUDE_MODEL,
+    val openRouterApiKey: String = "",
+    val openRouterModel: String = DEFAULT_OPENROUTER_MODEL,
+    val maxSteps: Int = 30,
+    val preferSplitScreen: Boolean = true,
+    val sendScreenshot: Boolean = true,
+    val remoteMacBrainUrl: String = "" // Phase 2: wss://...
+) {
+    fun activeApiKey(): String = when (provider) {
+        ProviderType.GEMINI -> geminiApiKey
+        ProviderType.CLAUDE -> claudeApiKey
+        ProviderType.OPENROUTER -> openRouterApiKey
+    }.trim()
+
+    fun activeModel(): String = when (provider) {
+        ProviderType.GEMINI -> geminiModel.ifBlank { DEFAULT_GEMINI_MODEL }
+        ProviderType.CLAUDE -> claudeModel.ifBlank { DEFAULT_CLAUDE_MODEL }
+        ProviderType.OPENROUTER -> openRouterModel.ifBlank { DEFAULT_OPENROUTER_MODEL }
+    }.trim()
+
+    companion object {
+        const val DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+        const val DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-5"
+        const val DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash"
+
+        val GEMINI_PRESETS = listOf(
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+            "gemini-4-carbon"
+        )
+        val CLAUDE_PRESETS = listOf(
+            "claude-sonnet-4-5",
+            "claude-haiku-4-5",
+            "claude-opus-4-1"
+        )
+        val OPENROUTER_PRESETS = listOf(
+            "google/gemini-2.5-flash",
+            "anthropic/claude-sonnet-4",
+            "openai/gpt-4o"
+        )
+    }
+}
+
+class SettingsRepository(context: Context) {
+
+    private val prefs: SharedPreferences = createSecurePrefs(context.applicationContext)
+
+    fun load(): AgentSettings {
+        val providerName = prefs.getString(KEY_PROVIDER, ProviderType.GEMINI.name) ?: ProviderType.GEMINI.name
+        val provider = runCatching { ProviderType.valueOf(providerName) }.getOrDefault(ProviderType.GEMINI)
+        val modeName = prefs.getString(KEY_EXEC_MODE, ExecutionMode.STEALTH_VIRTUAL_DISPLAY.name)
+            ?: ExecutionMode.STEALTH_VIRTUAL_DISPLAY.name
+        val execMode = runCatching { ExecutionMode.valueOf(modeName) }
+            .getOrDefault(ExecutionMode.STEALTH_VIRTUAL_DISPLAY)
+        val voiceName = prefs.getString(KEY_VOICE_LANG, VoiceLanguage.ZH_EN.name) ?: VoiceLanguage.ZH_EN.name
+        val voiceLang = runCatching { VoiceLanguage.valueOf(voiceName) }.getOrDefault(VoiceLanguage.ZH_EN)
+        return AgentSettings(
+            provider = provider,
+            executionMode = execMode,
+            voiceLanguage = voiceLang,
+            geminiApiKey = prefs.getString(KEY_GEMINI_API_KEY, "") ?: "",
+            geminiModel = prefs.getString(KEY_GEMINI_MODEL, AgentSettings.DEFAULT_GEMINI_MODEL)
+                ?: AgentSettings.DEFAULT_GEMINI_MODEL,
+            claudeApiKey = prefs.getString(KEY_CLAUDE_API_KEY, "") ?: "",
+            claudeModel = prefs.getString(KEY_CLAUDE_MODEL, AgentSettings.DEFAULT_CLAUDE_MODEL)
+                ?: AgentSettings.DEFAULT_CLAUDE_MODEL,
+            openRouterApiKey = prefs.getString(KEY_OPENROUTER_API_KEY, "") ?: "",
+            openRouterModel = prefs.getString(KEY_OPENROUTER_MODEL, AgentSettings.DEFAULT_OPENROUTER_MODEL)
+                ?: AgentSettings.DEFAULT_OPENROUTER_MODEL,
+            maxSteps = prefs.getInt(KEY_MAX_STEPS, 30).coerceIn(5, 100),
+            preferSplitScreen = prefs.getBoolean(KEY_PREFER_SPLIT, true),
+            sendScreenshot = prefs.getBoolean(KEY_SEND_SCREENSHOT, true),
+            remoteMacBrainUrl = prefs.getString(KEY_REMOTE_URL, "") ?: ""
+        )
+    }
+
+    fun save(settings: AgentSettings) {
+        prefs.edit()
+            .putString(KEY_PROVIDER, settings.provider.name)
+            .putString(KEY_EXEC_MODE, settings.executionMode.name)
+            .putString(KEY_VOICE_LANG, settings.voiceLanguage.name)
+            .putString(KEY_GEMINI_API_KEY, settings.geminiApiKey.trim())
+            .putString(KEY_GEMINI_MODEL, settings.geminiModel.trim())
+            .putString(KEY_CLAUDE_API_KEY, settings.claudeApiKey.trim())
+            .putString(KEY_CLAUDE_MODEL, settings.claudeModel.trim())
+            .putString(KEY_OPENROUTER_API_KEY, settings.openRouterApiKey.trim())
+            .putString(KEY_OPENROUTER_MODEL, settings.openRouterModel.trim())
+            .putInt(KEY_MAX_STEPS, settings.maxSteps.coerceIn(5, 100))
+            .putBoolean(KEY_PREFER_SPLIT, settings.preferSplitScreen)
+            .putBoolean(KEY_SEND_SCREENSHOT, settings.sendScreenshot)
+            .putString(KEY_REMOTE_URL, settings.remoteMacBrainUrl.trim())
+            .apply()
+    }
+
+    private fun createSecurePrefs(context: Context): SharedPreferences {
+        return try {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                context,
+                PREFS_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        } catch (_: Exception) {
+            context.getSharedPreferences(PREFS_NAME_FALLBACK, Context.MODE_PRIVATE)
+        }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "tapuseai_secure_prefs"
+        private const val PREFS_NAME_FALLBACK = "tapuseai_prefs"
+        private const val KEY_PROVIDER = "provider"
+        private const val KEY_EXEC_MODE = "execution_mode"
+        private const val KEY_VOICE_LANG = "voice_lang"
+        private const val KEY_GEMINI_API_KEY = "gemini_api_key"
+        private const val KEY_GEMINI_MODEL = "gemini_model"
+        private const val KEY_CLAUDE_API_KEY = "claude_api_key"
+        private const val KEY_CLAUDE_MODEL = "claude_model"
+        private const val KEY_OPENROUTER_API_KEY = "openrouter_api_key"
+        private const val KEY_OPENROUTER_MODEL = "openrouter_model"
+        private const val KEY_MAX_STEPS = "max_steps"
+        private const val KEY_PREFER_SPLIT = "prefer_split"
+        private const val KEY_SEND_SCREENSHOT = "send_screenshot"
+        private const val KEY_REMOTE_URL = "remote_url"
+    }
+}

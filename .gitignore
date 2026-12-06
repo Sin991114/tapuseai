@@ -1,0 +1,18 @@
+# Gradle & Kotlin caches
+.gradle/
+.kotlin/
+build/
+app/build/
+
+# Local environment & IDE files
+local.properties
+*.iml
+.idea/
+.DS_Store
+
+# Signing keys & build outputs
+*.jks
+*.keystore
+*.p12
+*.apk
+*.aab
