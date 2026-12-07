@@ -12,6 +12,7 @@ import com.tapuseai.data.TaskRunRecord
 import com.tapuseai.data.TaskRunStatus
 import com.tapuseai.llm.ClaudeProvider
 import com.tapuseai.llm.GeminiProvider
+import com.tapuseai.llm.GrokProvider
 import com.tapuseai.llm.LlmProvider
 import com.tapuseai.llm.OpenRouterProvider
 import com.tapuseai.perception.GameModeUtils
@@ -635,6 +636,7 @@ object AgentRuntime {
     private fun buildProvider(settings: AgentSettings): LlmProvider {
         return when (settings.provider) {
             ProviderType.GEMINI -> GeminiProvider(settings.activeApiKey(), settings.activeModel())
+            ProviderType.GROK -> GrokProvider(settings.activeApiKey(), settings.activeModel())
             ProviderType.CLAUDE -> ClaudeProvider(settings.activeApiKey(), settings.activeModel())
             ProviderType.OPENROUTER -> OpenRouterProvider(settings.activeApiKey(), settings.activeModel())
         }

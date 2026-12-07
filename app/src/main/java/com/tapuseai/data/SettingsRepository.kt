@@ -7,6 +7,7 @@ import androidx.security.crypto.MasterKey
 
 enum class ProviderType(val displayName: String) {
     GEMINI("Google Gemini"),
+    GROK("xAI Grok"),
     CLAUDE("Anthropic Claude"),
     OPENROUTER("OpenRouter")
 }
@@ -28,6 +29,8 @@ data class AgentSettings(
     val voiceLanguage: VoiceLanguage = VoiceLanguage.ZH_EN,
     val geminiApiKey: String = "",
     val geminiModel: String = DEFAULT_GEMINI_MODEL,
+    val grokApiKey: String = "",
+    val grokModel: String = DEFAULT_GROK_MODEL,
     val claudeApiKey: String = "",
     val claudeModel: String = DEFAULT_CLAUDE_MODEL,
     val openRouterApiKey: String = "",
@@ -40,18 +43,21 @@ data class AgentSettings(
 ) {
     fun activeApiKey(): String = when (provider) {
         ProviderType.GEMINI -> geminiApiKey
+        ProviderType.GROK -> grokApiKey
         ProviderType.CLAUDE -> claudeApiKey
         ProviderType.OPENROUTER -> openRouterApiKey
     }.trim()
 
     fun activeModel(): String = when (provider) {
         ProviderType.GEMINI -> geminiModel.ifBlank { DEFAULT_GEMINI_MODEL }
+        ProviderType.GROK -> grokModel.ifBlank { DEFAULT_GROK_MODEL }
         ProviderType.CLAUDE -> claudeModel.ifBlank { DEFAULT_CLAUDE_MODEL }
         ProviderType.OPENROUTER -> openRouterModel.ifBlank { DEFAULT_OPENROUTER_MODEL }
     }.trim()
 
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+        const val DEFAULT_GROK_MODEL = "grok-4-fast-non-reasoning"
         const val DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-5"
         const val DEFAULT_OPENROUTER_MODEL = "google/gemini-2.5-flash"
 
@@ -59,6 +65,12 @@ data class AgentSettings(
             "gemini-4-hydrogen",
             "gemini-4-neon",
             "gemini-4-carbon"
+        )
+        val GROK_PRESETS = listOf(
+            "grok-4-fast-non-reasoning",
+            "grok-4-fast-reasoning",
+            "grok-4",
+            "grok-4.7"
         )
         val CLAUDE_PRESETS = listOf(
             "claude-sonnet-4-5",
@@ -93,6 +105,9 @@ class SettingsRepository(context: Context) {
             geminiApiKey = prefs.getString(KEY_GEMINI_API_KEY, "") ?: "",
             geminiModel = prefs.getString(KEY_GEMINI_MODEL, AgentSettings.DEFAULT_GEMINI_MODEL)
                 ?: AgentSettings.DEFAULT_GEMINI_MODEL,
+            grokApiKey = prefs.getString(KEY_GROK_API_KEY, "") ?: "",
+            grokModel = prefs.getString(KEY_GROK_MODEL, AgentSettings.DEFAULT_GROK_MODEL)
+                ?: AgentSettings.DEFAULT_GROK_MODEL,
             claudeApiKey = prefs.getString(KEY_CLAUDE_API_KEY, "") ?: "",
             claudeModel = prefs.getString(KEY_CLAUDE_MODEL, AgentSettings.DEFAULT_CLAUDE_MODEL)
                 ?: AgentSettings.DEFAULT_CLAUDE_MODEL,
@@ -114,6 +129,8 @@ class SettingsRepository(context: Context) {
             .putString(KEY_VOICE_LANG, settings.voiceLanguage.name)
             .putString(KEY_GEMINI_API_KEY, settings.geminiApiKey.trim())
             .putString(KEY_GEMINI_MODEL, settings.geminiModel.trim())
+            .putString(KEY_GROK_API_KEY, settings.grokApiKey.trim())
+            .putString(KEY_GROK_MODEL, settings.grokModel.trim())
             .putString(KEY_CLAUDE_API_KEY, settings.claudeApiKey.trim())
             .putString(KEY_CLAUDE_MODEL, settings.claudeModel.trim())
             .putString(KEY_OPENROUTER_API_KEY, settings.openRouterApiKey.trim())
@@ -151,6 +168,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_VOICE_LANG = "voice_lang"
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_GEMINI_MODEL = "gemini_model"
+        private const val KEY_GROK_API_KEY = "grok_api_key"
+        private const val KEY_GROK_MODEL = "grok_model"
         private const val KEY_CLAUDE_API_KEY = "claude_api_key"
         private const val KEY_CLAUDE_MODEL = "claude_model"
         private const val KEY_OPENROUTER_API_KEY = "openrouter_api_key"

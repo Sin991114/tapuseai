@@ -57,6 +57,7 @@ import com.tapuseai.data.ExecutionMode
 import com.tapuseai.data.ProviderType
 import com.tapuseai.llm.ClaudeProvider
 import com.tapuseai.llm.GeminiProvider
+import com.tapuseai.llm.GrokProvider
 import com.tapuseai.llm.LlmTurnRequest
 import com.tapuseai.llm.OpenRouterProvider
 import com.tapuseai.protocol.ScreenObservation
@@ -364,6 +365,7 @@ fun SettingsScreen(
 
                 val presets = when (draft.provider) {
                     ProviderType.GEMINI -> AgentSettings.GEMINI_PRESETS
+                    ProviderType.GROK -> AgentSettings.GROK_PRESETS
                     ProviderType.CLAUDE -> AgentSettings.CLAUDE_PRESETS
                     ProviderType.OPENROUTER -> AgentSettings.OPENROUTER_PRESETS
                 }
@@ -375,6 +377,7 @@ fun SettingsScreen(
                             onClick = {
                                 draft = when (draft.provider) {
                                     ProviderType.GEMINI -> draft.copy(geminiModel = presetModel)
+                                    ProviderType.GROK -> draft.copy(grokModel = presetModel)
                                     ProviderType.CLAUDE -> draft.copy(claudeModel = presetModel)
                                     ProviderType.OPENROUTER -> draft.copy(openRouterModel = presetModel)
                                 }
@@ -387,12 +390,14 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = when (draft.provider) {
                         ProviderType.GEMINI -> draft.geminiModel
+                        ProviderType.GROK -> draft.grokModel
                         ProviderType.CLAUDE -> draft.claudeModel
                         ProviderType.OPENROUTER -> draft.openRouterModel
                     },
                     onValueChange = { v ->
                         draft = when (draft.provider) {
                             ProviderType.GEMINI -> draft.copy(geminiModel = v)
+                            ProviderType.GROK -> draft.copy(grokModel = v)
                             ProviderType.CLAUDE -> draft.copy(claudeModel = v)
                             ProviderType.OPENROUTER -> draft.copy(openRouterModel = v)
                         }
@@ -405,12 +410,14 @@ fun SettingsScreen(
                 OutlinedTextField(
                     value = when (draft.provider) {
                         ProviderType.GEMINI -> draft.geminiApiKey
+                        ProviderType.GROK -> draft.grokApiKey
                         ProviderType.CLAUDE -> draft.claudeApiKey
                         ProviderType.OPENROUTER -> draft.openRouterApiKey
                     },
                     onValueChange = { v ->
                         draft = when (draft.provider) {
                             ProviderType.GEMINI -> draft.copy(geminiApiKey = v)
+                            ProviderType.GROK -> draft.copy(grokApiKey = v)
                             ProviderType.CLAUDE -> draft.copy(claudeApiKey = v)
                             ProviderType.OPENROUTER -> draft.copy(openRouterApiKey = v)
                         }
@@ -435,6 +442,7 @@ fun SettingsScreen(
                             val resultText = runCatching {
                                 val provider = when (draft.provider) {
                                     ProviderType.GEMINI -> GeminiProvider(draft.activeApiKey(), draft.activeModel())
+                                    ProviderType.GROK -> GrokProvider(draft.activeApiKey(), draft.activeModel())
                                     ProviderType.CLAUDE -> ClaudeProvider(draft.activeApiKey(), draft.activeModel())
                                     ProviderType.OPENROUTER -> OpenRouterProvider(draft.activeApiKey(), draft.activeModel())
                                 }

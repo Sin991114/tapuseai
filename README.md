@@ -53,7 +53,7 @@ Powered by [Shizuku](https://shizuku.rikka.app/) (`uid=2000` UserService over AI
 - **3D / Unity / Canvas Apps (Landscape Mode):** Automatically switches the hidden VirtualDisplay to **`1600×900 @ 320dpi`** and overlays a crisp translucent cyan **`0..1000` coordinate ruler grid** (100-unit gridlines + 50-unit edge ticks) when Accessibility exposes 0 interactive nodes, plus 30s long-wait support.
 
 ### 4. Multi-Provider BYOK & Rich Android UX
-- **Models:** **Google Gemini** (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`), **Anthropic Claude** (`claude-sonnet-4-5`, `claude-haiku-4-5`, `claude-opus-4-1`), and **OpenRouter** (any vision model).
+- **Models:** **Google Gemini** (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`), **xAI Grok** (`grok-4-fast-non-reasoning`, `grok-4-fast-reasoning`, `grok-4`, `grok-4.7`), **Anthropic Claude** (`claude-sonnet-4-5`, `claude-haiku-4-5`, `claude-opus-4-1`), and **OpenRouter** (any vision model).
 - **Obsidian Glass Console:** Responsive foldable/tablet 2-column History Sidebar + single-column phone layout, native Markdown rendering, live hidden-screen peek, Quick Settings Tile, App Shortcut, Share Menu (`ACTION_SEND`), and bilingual (`中/En`) voice input.
 - **Phase 2 Ready:** Cleanly decoupled `DeviceDriver` ↔ `AgentBrain` JSON protocol with `RemoteMacBrain` outbound WebSocket bridge ready for multi-device orchestration.
 
