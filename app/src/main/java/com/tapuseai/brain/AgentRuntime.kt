@@ -278,7 +278,8 @@ object AgentRuntime {
                     val stealth = VirtualDisplayDriver(
                         context = context.applicationContext,
                         service = svc,
-                        landscape = wantsLandscapeGame
+                        landscape = wantsLandscapeGame,
+                        keepAwakeWhileLocked = settings.keepAwakeWhileLocked
                     )
                     val dispId = runCatching { stealth.ensureActiveDisplay() }.getOrElse { err ->
                         failCurrentRun("Failed to create hidden VirtualDisplay: ${err.message}")

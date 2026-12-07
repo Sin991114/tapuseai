@@ -33,7 +33,8 @@ import kotlinx.coroutines.withContext
 class VirtualDisplayDriver(
     private val context: Context,
     private val service: IVirtualDisplayService,
-    landscape: Boolean = false
+    landscape: Boolean = false,
+    private val keepAwakeWhileLocked: Boolean = true
 ) : DeviceDriver {
 
     private var widthPx: Int = if (landscape) GameModeUtils.LANDSCAPE_WIDTH else GameModeUtils.PORTRAIT_WIDTH
@@ -54,10 +55,11 @@ class VirtualDisplayDriver(
     }
 
     fun ensureActiveDisplay(): Int {
+        runCatching { service.setKeepAwake(keepAwakeWhileLocked) }
         val id = service.ensureDisplay(widthPx, heightPx, densityDpi)
         displayId = id
         ShizukuBridge.refreshStatus()
-        Log.i(TAG, "Stealth VirtualDisplay active: id=$id (${widthPx}x${heightPx} @${densityDpi}dpi)")
+        Log.i(TAG, "Stealth VirtualDisplay active: id=$id (${widthPx}x${heightPx} @${densityDpi}dpi, keepAwake=$keepAwakeWhileLocked)")
         return id
     }
 
@@ -74,6 +76,9 @@ class VirtualDisplayDriver(
 
     override suspend fun observe(includeScreenshot: Boolean): ScreenObservation = withContext(Dispatchers.IO) {
         val id = if (displayId > 0) displayId else ensureActiveDisplay()
+        if (keepAwakeWhileLocked) {
+            runCatching { service.keepDisplayAwake() }
+        }
 
         // 1. Read UI tree strictly scoped to our hidden virtual display (if Accessibility is on)
         val a11y = TapUseAccessibilityService.current()

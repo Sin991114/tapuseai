@@ -10,10 +10,12 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.tapuseai.MainActivity
 import com.tapuseai.brain.AgentRuntime
+import com.tapuseai.data.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +31,7 @@ class AgentForegroundService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var observerJob: Job? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -40,6 +43,7 @@ class AgentForegroundService : Service() {
             ACTION_STOP -> {
                 val releaseScreen = intent.getBooleanExtra(EXTRA_RELEASE_SCREEN, false)
                 Log.i(TAG, "STOP requested (releaseScreen=$releaseScreen)")
+                releaseCpuWakeLock()
                 AgentRuntime.stop(releaseBackgroundScreen = releaseScreen)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -50,6 +54,15 @@ class AgentForegroundService : Service() {
                 val continueRunId = intent.getStringExtra(EXTRA_CONTINUE_RUN_ID)
                 Log.i(TAG, "ForegroundService starting task (continueRunId=$continueRunId): $goal")
                 startForegroundCompat("Starting: ${goal.take(60)}")
+
+                val keepAwake = runCatching {
+                    SettingsRepository(applicationContext).load().keepAwakeWhileLocked
+                }.getOrDefault(true)
+                if (keepAwake) {
+                    acquireCpuWakeLock()
+                } else {
+                    releaseCpuWakeLock()
+                }
 
                 // CRITICAL: start the task FIRST so AgentRuntime.state.isRunning flips to true
                 // BEFORE the collector inspects state (avoids immediate stopSelf race on Main.immediate).
@@ -64,6 +77,7 @@ class AgentForegroundService : Service() {
                             updateNotification(uiState.statusBanner)
                         } else if (seenRunning || uiState.errorMessage != null || uiState.finalSummary != null) {
                             Log.i(TAG, "Task ended (${uiState.statusBanner}), stopping ForegroundService")
+                            releaseCpuWakeLock()
                             stopForeground(STOP_FOREGROUND_REMOVE)
                             stopSelf()
                         }
@@ -77,9 +91,46 @@ class AgentForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        releaseCpuWakeLock()
         observerJob?.cancel()
         scope.cancel()
         super.onDestroy()
+    }
+
+    /**
+     * Holds a CPU-only PARTIAL_WAKE_LOCK while a task is actively running so Android Doze
+     * never suspends LLM network requests or hidden VirtualDisplay loops when the user locks
+     * their physical screen. Never turns on the physical OLED display.
+     */
+    private fun acquireCpuWakeLock() {
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            val wl = cpuWakeLock ?: pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "TapUseAI:BackgroundAgent"
+            ).apply {
+                setReferenceCounted(false)
+                cpuWakeLock = this
+            }
+            if (!wl.isHeld) {
+                wl.acquire(MAX_WAKELOCK_DURATION_MS)
+                Log.i(TAG, "Acquired CPU PARTIAL_WAKE_LOCK for lock-screen background execution")
+            }
+        }.onFailure {
+            Log.w(TAG, "Could not acquire PARTIAL_WAKE_LOCK: ${it.message}")
+        }
+    }
+
+    private fun releaseCpuWakeLock() {
+        runCatching {
+            cpuWakeLock?.let { wl ->
+                if (wl.isHeld) {
+                    wl.release()
+                    Log.i(TAG, "Released CPU PARTIAL_WAKE_LOCK")
+                }
+            }
+        }
+        cpuWakeLock = null
     }
 
     private fun startForegroundCompat(text: String) {
@@ -142,6 +193,7 @@ class AgentForegroundService : Service() {
         private const val TAG = "TapUseAI"
         private const val CHANNEL_ID = "tapuseai_active"
         private const val NOTIFICATION_ID = 4201
+        private const val MAX_WAKELOCK_DURATION_MS = 30 * 60_000L
         const val ACTION_START = "com.tapuseai.action.START"
         const val ACTION_STOP = "com.tapuseai.action.STOP"
         const val EXTRA_GOAL = "extra_goal"

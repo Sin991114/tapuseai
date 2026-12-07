@@ -1,6 +1,8 @@
 package com.tapuseai.ui
 
+import android.app.KeyguardManager
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
@@ -61,6 +63,7 @@ import com.tapuseai.protocol.ScreenObservation
 import com.tapuseai.stealth.ShizukuBridge
 import com.tapuseai.stealth.ShizukuStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -82,6 +85,8 @@ fun SettingsScreen(
     var isTestingApi by remember { mutableStateOf(false) }
     var stealthTestStatus by remember { mutableStateOf<String?>(null) }
     var isTestingStealth by remember { mutableStateOf(false) }
+    var lockTestStatus by remember { mutableStateOf<String?>(null) }
+    var isTestingLockScreen by remember { mutableStateOf(false) }
 
     val pm = remember { context.getSystemService(PowerManager::class.java) }
     val batteryUnrestricted = pm.isIgnoringBatteryOptimizations(context.packageName)
@@ -174,8 +179,27 @@ fun SettingsScreen(
                 )
 
                 if (shizukuStatus.isReady) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Keep Running While Screen Locked", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Keeps CPU + hidden VirtualDisplay's independent DisplayGroup awake while your physical screen stays off",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = draft.keepAwakeWhileLocked,
+                            onCheckedChange = { draft = draft.copy(keepAwakeWhileLocked = it) }
+                        )
+                    }
+
                     OutlinedButton(
-                        enabled = !isTestingStealth,
+                        enabled = !isTestingStealth && !isTestingLockScreen,
                         onClick = {
                             isTestingStealth = true
                             stealthTestStatus = "Testing hidden VirtualDisplay..."
@@ -184,10 +208,12 @@ fun SettingsScreen(
                                     runCatching {
                                         val svc = ShizukuBridge.ensureConnectedService()
                                             ?: error("Could not bind Shizuku UserService")
+                                        svc.setKeepAwake(draft.keepAwakeWhileLocked)
                                         val dispId = svc.ensureDisplay(1080, 2160, 420)
+                                        delay(300)
                                         val diag = svc.diagnostics
                                         svc.releaseDisplay()
-                                        "OK! Created hidden Display #$dispId ($diag)"
+                                        "OK! Display #$dispId ($diag)"
                                     }.getOrElse { e -> "Failed: ${e.message}" }
                                 }
                                 stealthTestStatus = res
@@ -203,6 +229,94 @@ fun SettingsScreen(
                             text = msg,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (msg.startsWith("OK!")) Color(0xFF34D399) else MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    OutlinedButton(
+                        enabled = !isTestingStealth && !isTestingLockScreen,
+                        onClick = {
+                            isTestingLockScreen = true
+                            lockTestStatus = "Lock your phone screen NOW! Waiting 5s before rendering in background..."
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) {
+                                    val wl = runCatching {
+                                        pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TapUseAI:LockTest").apply {
+                                            setReferenceCounted(false)
+                                            acquire(25_000L)
+                                        }
+                                    }.getOrNull()
+                                    try {
+                                        delay(5500L)
+                                        val kg = context.getSystemService(KeyguardManager::class.java)
+                                        val physInteractive = pm.isInteractive
+                                        val physLocked = kg?.isKeyguardLocked == true
+
+                                        val svc = ShizukuBridge.ensureConnectedService()
+                                            ?: error("Could not bind Shizuku UserService")
+                                        svc.setKeepAwake(true)
+                                        val dispId = svc.ensureDisplay(1080, 1920, 420)
+                                        delay(350L)
+                                        svc.keepDisplayAwake()
+                                        svc.launchComponent("com.android.settings/.Settings")
+                                        delay(2800L)
+                                        svc.keepDisplayAwake()
+                                        val jpeg = svc.captureJpeg(720, 75)
+                                        val diag = svc.diagnostics
+                                        svc.releaseDisplay()
+
+                                        val avgLuma = if (jpeg != null && jpeg.isNotEmpty()) {
+                                            val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+                                            if (bmp != null) {
+                                                var sum = 0L
+                                                var count = 0
+                                                val stepX = (bmp.width / 24).coerceAtLeast(1)
+                                                val stepY = (bmp.height / 24).coerceAtLeast(1)
+                                                var y = 0
+                                                while (y < bmp.height) {
+                                                    var x = 0
+                                                    while (x < bmp.width) {
+                                                        val c = bmp.getPixel(x, y)
+                                                        val r = (c shr 16) and 0xFF
+                                                        val g = (c shr 8) and 0xFF
+                                                        val b = c and 0xFF
+                                                        sum += (r * 299 + g * 587 + b * 114) / 1000
+                                                        count++
+                                                        x += stepX
+                                                    }
+                                                    y += stepY
+                                                }
+                                                bmp.recycle()
+                                                if (count > 0) (sum / count).toInt() else 0
+                                            } else -1
+                                        } else -1
+
+                                        val physTag = "physInteractive=$physInteractive physLocked=$physLocked"
+                                        val pass = avgLuma > 5 && diag.contains("state=ON")
+                                        val prefix = if (pass) "PASS!" else "DIAG:"
+                                        "$prefix $physTag | frame=${(jpeg?.size ?: 0) / 1024}KB avgLuma=$avgLuma | $diag"
+                                    } catch (e: Throwable) {
+                                        "Failed: ${e.message}"
+                                    } finally {
+                                        runCatching { if (wl?.isHeld == true) wl.release() }
+                                    }
+                                }
+                                lockTestStatus = res
+                                isTestingLockScreen = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (isTestingLockScreen) "Testing While Locked (10s)..." else "Test 10s Lock-Screen Background Render")
+                    }
+                    lockTestStatus?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = when {
+                                msg.startsWith("PASS!") -> Color(0xFF34D399)
+                                msg.startsWith("Lock your phone") -> Color(0xFF38BDF8)
+                                else -> Color(0xFFFBBF24)
+                            }
                         )
                     }
                 }

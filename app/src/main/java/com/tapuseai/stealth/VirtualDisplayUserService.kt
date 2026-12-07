@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import android.view.Display
 import android.view.InputDevice
 import android.view.InputEvent
 import android.view.KeyEvent
@@ -47,10 +48,16 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private var readerThread: HandlerThread? = null
+    private var readerHandler: Handler? = null
     private var displayWidth: Int = 1080
     private var displayHeight: Int = 2160
     private var activeFlags: Int = 0
+    private var displayGroupId: Int = -1
     private var imePolicyStatus: String = "unset"
+    private var wakeStatus: String = "idle"
+
+    @Volatile
+    private var keepAwakeEnabled: Boolean = true
 
     @Volatile
     private var latestFrame: Bitmap? = null
@@ -59,6 +66,19 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
     private var lastFrameDecodeAtMs: Long = 0L
 
     private val inputManagerReflection by lazy { InputInjector() }
+    private val powerKeeper by lazy { DisplayPowerKeeper() }
+
+    private val keepAwakeHeartbeat = object : Runnable {
+        override fun run() {
+            if (!keepAwakeEnabled) return
+            val hasActive = synchronized(lock) { virtualDisplay != null }
+            if (!hasActive) return
+            keepDisplayAwake()
+            synchronized(lock) {
+                readerHandler?.postDelayed(this, KEEP_AWAKE_HEARTBEAT_MS)
+            }
+        }
+    }
 
     override fun destroy() {
         releaseDisplay()
@@ -193,14 +213,37 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
             virtualDisplay = created
             imageReader = reader
             readerThread = thread
+            readerHandler = handler
             displayWidth = width
             displayHeight = height
             activeFlags = chosenFlags
 
-            val id = created.display.displayId
-            val state = created.display.state
+            val disp = created.display
+            val id = disp.displayId
             imePolicyStatus = suppressImeOnDisplay(id)
-            Log.i(TAG, "Created hidden VirtualDisplay id=$id (${width}x${height} @${densityDpi}dpi, state=$state, flags=$chosenFlags, $imePolicyStatus)")
+            // Let LogicalDisplayMapper / DisplayPowerController settle before reading groupId & waking
+            runCatching { Thread.sleep(120) }
+            displayGroupId = readDisplayGroupId(disp)
+
+            // If this display is isolated into its own DisplayGroup (> 0), wake & keep ONLY
+            // this virtual display alive so background tasks survive physical screen lock!
+            if (keepAwakeEnabled) {
+                wakeStatus = powerKeeper.keepAwake(
+                    displayId = id,
+                    displayGroupId = displayGroupId,
+                    currentState = disp.state,
+                    inputInjector = inputManagerReflection
+                )
+                handler.postDelayed(keepAwakeHeartbeat, KEEP_AWAKE_HEARTBEAT_MS)
+            } else {
+                wakeStatus = "disabled"
+            }
+
+            val finalState = disp.state
+            Log.i(
+                TAG,
+                "Created hidden VirtualDisplay id=$id groupId=$displayGroupId (${width}x${height} @${densityDpi}dpi, state=${stateName(finalState)}, flags=$chosenFlags, $imePolicyStatus, wake=$wakeStatus)"
+            )
             return id
         }
     }
@@ -217,7 +260,48 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         }
     }
 
+    override fun getDisplayGroupId(): Int {
+        synchronized(lock) {
+            return displayGroupId
+        }
+    }
+
+    override fun setKeepAwake(enabled: Boolean) {
+        keepAwakeEnabled = enabled
+        synchronized(lock) {
+            val h = readerHandler
+            h?.removeCallbacks(keepAwakeHeartbeat)
+            if (enabled && virtualDisplay != null && h != null) {
+                h.post(keepAwakeHeartbeat)
+            } else if (!enabled) {
+                wakeStatus = "disabled"
+            }
+        }
+    }
+
+    override fun keepDisplayAwake(): Boolean {
+        val (id, groupId, state) = synchronized(lock) {
+            val disp = virtualDisplay?.display ?: return false
+            val curId = disp.displayId
+            if (displayGroupId < 0) {
+                displayGroupId = readDisplayGroupId(disp)
+            }
+            Triple(curId, displayGroupId, disp.state)
+        }
+        if (!keepAwakeEnabled || id <= 0) return false
+        val status = powerKeeper.keepAwake(
+            displayId = id,
+            displayGroupId = groupId,
+            currentState = state,
+            inputInjector = inputManagerReflection
+        )
+        wakeStatus = status
+        return groupId > 0 && !status.startsWith("err")
+    }
+
     private fun releaseDisplayLocked() {
+        try { readerHandler?.removeCallbacks(keepAwakeHeartbeat) } catch (_: Throwable) {}
+        readerHandler = null
         try { imageReader?.setOnImageAvailableListener(null, null) } catch (_: Throwable) {}
         try { virtualDisplay?.release() } catch (_: Throwable) {}
         virtualDisplay = null
@@ -228,6 +312,8 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         latestFrame?.recycle()
         latestFrame = null
         lastFrameDecodeAtMs = 0L
+        displayGroupId = -1
+        wakeStatus = "idle"
     }
 
     override fun captureJpeg(maxLongEdge: Int, quality: Int): ByteArray? {
@@ -263,6 +349,7 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         if (id <= 0) return "ERROR: VirtualDisplay not active"
         val safeComp = componentName.trim()
         if (safeComp.isEmpty()) return "ERROR: Empty component"
+        if (keepAwakeEnabled) keepDisplayAwake()
 
         // Launch strictly inside our hidden virtual display (never touches physical main screen)
         val cmd = if (safeComp.contains('/')) {
@@ -283,6 +370,7 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
     override fun tap(x: Float, y: Float): Boolean {
         val id = getDisplayId()
         if (id <= 0) return false
+        if (keepAwakeEnabled) keepDisplayAwake()
         if (inputManagerReflection.tap(id, x, y)) return true
         val out = execCommand(arrayOf("input", "-d", id.toString(), "tap", x.toInt().toString(), y.toInt().toString()))
         return !out.startsWith("ERROR")
@@ -291,6 +379,7 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
     override fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Int): Boolean {
         val id = getDisplayId()
         if (id <= 0) return false
+        if (keepAwakeEnabled) keepDisplayAwake()
         if (inputManagerReflection.swipe(id, x1, y1, x2, y2, durationMs)) return true
         val out = execCommand(
             arrayOf(
@@ -306,6 +395,7 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
     override fun sendKeyEvent(keyCode: Int): Boolean {
         val id = getDisplayId()
         if (id <= 0) return false
+        if (keepAwakeEnabled) keepDisplayAwake()
         if (inputManagerReflection.keyEvent(id, keyCode)) return true
         val out = execCommand(arrayOf("input", "-d", id.toString(), "keyevent", keyCode.toString()))
         return !out.startsWith("ERROR")
@@ -315,8 +405,33 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         val disp = synchronized(lock) { virtualDisplay?.display }
         val id = disp?.displayId ?: -1
         val state = disp?.state ?: -1
+        val group = if (disp != null) readDisplayGroupId(disp).also { displayGroupId = it } else displayGroupId
         val hasFrame = latestFrame != null
-        return "uid=${Process.myUid()} sdk=${Build.VERSION.SDK_INT} displayId=$id state=$state size=${displayWidth}x${displayHeight} flags=$activeFlags $imePolicyStatus hasFrame=$hasFrame"
+        return "uid=${Process.myUid()} sdk=${Build.VERSION.SDK_INT} displayId=$id groupId=$group state=${stateName(state)} size=${displayWidth}x${displayHeight} flags=$activeFlags $imePolicyStatus wake=$wakeStatus hasFrame=$hasFrame"
+    }
+
+    private fun readDisplayGroupId(display: Display): Int {
+        return try {
+            val infoClass = Class.forName("android.view.DisplayInfo")
+            val info = infoClass.getDeclaredConstructor().newInstance()
+            val getInfo = Display::class.java.getMethod("getDisplayInfo", infoClass)
+            getInfo.invoke(display, info)
+            val field = infoClass.getField("displayGroupId")
+            field.getInt(info)
+        } catch (t: Throwable) {
+            Log.w(TAG, "readDisplayGroupId failed: ${t.message}")
+            -1
+        }
+    }
+
+    private fun stateName(state: Int): String = when (state) {
+        Display.STATE_ON -> "ON"
+        Display.STATE_OFF -> "OFF"
+        Display.STATE_DOZE -> "DOZE"
+        Display.STATE_DOZE_SUSPEND -> "DOZE_SUSPEND"
+        Display.STATE_ON_SUSPEND -> "ON_SUSPEND"
+        Display.STATE_VR -> "VR"
+        else -> "UNKNOWN($state)"
     }
 
     /**
@@ -465,6 +580,124 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         }
     }
 
+    /**
+     * Keeps ONLY the hidden VirtualDisplay's independent DisplayGroup awake and interactive
+     * while the user's physical Display #0 stays 100% dark and locked.
+     * NEVER invokes global wakeUp() on DisplayGroup 0.
+     */
+    private class DisplayPowerKeeper {
+        private val iPowerManager: Any?
+        private val userActivityWithDisplay: java.lang.reflect.Method?
+        private val wakeUpWithDisplayId: java.lang.reflect.Method?
+
+        init {
+            var mgr: Any? = null
+            var uaMethod: java.lang.reflect.Method? = null
+            var wakeDispMethod: java.lang.reflect.Method? = null
+            try {
+                val smClass = Class.forName("android.os.ServiceManager")
+                val binder = smClass.getMethod("getService", String::class.java).invoke(null, "power") as IBinder
+                val stubClass = Class.forName("android.os.IPowerManager\$Stub")
+                mgr = stubClass.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+                val methods = mgr?.javaClass?.methods.orEmpty()
+                // AOSP 13-16: void userActivity(int displayId, long time, int event, int flags)
+                uaMethod = methods.firstOrNull { m ->
+                    m.name == "userActivity" &&
+                        m.parameterTypes.size == 4 &&
+                        m.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                        m.parameterTypes[1] == Long::class.javaPrimitiveType &&
+                        m.parameterTypes[2] == Int::class.javaPrimitiveType &&
+                        m.parameterTypes[3] == Int::class.javaPrimitiveType
+                }
+                // Optional OEM/AOSP targeted display wakeup (strictly 5-arg ending with int displayId)
+                wakeDispMethod = methods.firstOrNull { m ->
+                    (m.name == "wakeUpWithDisplayId" || m.name == "wakeUp") &&
+                        m.parameterTypes.size == 5 &&
+                        m.parameterTypes[0] == Long::class.javaPrimitiveType &&
+                        m.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                        m.parameterTypes[2] == String::class.java &&
+                        m.parameterTypes[3] == String::class.java &&
+                        m.parameterTypes[4] == Int::class.javaPrimitiveType
+                }
+                Log.i(
+                    TAG,
+                    "DisplayPowerKeeper ready: userActivity=${uaMethod != null}, wakeUpWithDisplayId=${wakeDispMethod?.name}"
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "DisplayPowerKeeper init warning: ${t.message}")
+            }
+            iPowerManager = mgr
+            userActivityWithDisplay = uaMethod
+            wakeUpWithDisplayId = wakeDispMethod
+        }
+
+        fun keepAwake(
+            displayId: Int,
+            displayGroupId: Int,
+            currentState: Int,
+            inputInjector: InputInjector
+        ): String {
+            // Strict safety guard: never wake or send WAKEUP if display shares Group 0 with physical screen!
+            if (displayId <= 0) return "noDisplay"
+            if (displayGroupId == 0) return "sharedGroup0"
+
+            val now = SystemClock.uptimeMillis()
+            val actions = mutableListOf<String>()
+
+            val mgr = iPowerManager
+            val wakeMethod = wakeUpWithDisplayId
+            val uaMethod = userActivityWithDisplay
+
+            if (currentState != Display.STATE_ON && displayGroupId > 0) {
+                var wokeByPower = false
+                if (mgr != null && wakeMethod != null) {
+                    runCatching {
+                        wakeMethod.invoke(
+                            mgr,
+                            now,
+                            WAKE_REASON_APPLICATION,
+                            "TapUseAI:VirtualDisplay",
+                            "com.android.shell",
+                            displayId
+                        )
+                        wokeByPower = true
+                        actions.add("wakeDisp")
+                    }.onFailure {
+                        Log.w(TAG, "wakeUpWithDisplayId($displayId) failed: ${it.message}")
+                    }
+                }
+                if (!wokeByPower) {
+                    if (inputInjector.keyEvent(displayId, KeyEvent.KEYCODE_WAKEUP)) {
+                        actions.add("keyWake")
+                    }
+                }
+            }
+
+            if (mgr != null && uaMethod != null) {
+                runCatching {
+                    uaMethod.invoke(
+                        mgr,
+                        displayId,
+                        SystemClock.uptimeMillis(),
+                        USER_ACTIVITY_EVENT_TOUCH,
+                        0
+                    )
+                    actions.add("ua")
+                }.onFailure {
+                    Log.w(TAG, "userActivity($displayId) failed: ${it.message}")
+                    actions.add("err(ua)")
+                }
+            }
+
+            return if (actions.isEmpty()) "noop(g=$displayGroupId)" else actions.joinToString("+")
+        }
+
+        companion object {
+            private const val WAKE_REASON_APPLICATION = 2
+            private const val USER_ACTIVITY_EVENT_TOUCH = 2
+        }
+    }
+
     companion object {
         private const val TAG = "TapUseAI-Stealth"
         private const val FLAG_PUBLIC = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
@@ -477,5 +710,6 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         private const val FLAG_TOUCH_FEEDBACK_DISABLED = 1 shl 13
         private const val DISPLAY_IME_POLICY_HIDE = 2
         private const val FRAME_DECODE_INTERVAL_MS = 320L
+        private const val KEEP_AWAKE_HEARTBEAT_MS = 12_000L
     }
 }

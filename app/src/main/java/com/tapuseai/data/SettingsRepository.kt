@@ -35,6 +35,7 @@ data class AgentSettings(
     val maxSteps: Int = 30,
     val preferSplitScreen: Boolean = true,
     val sendScreenshot: Boolean = true,
+    val keepAwakeWhileLocked: Boolean = true,
     val remoteMacBrainUrl: String = "" // Phase 2: wss://...
 ) {
     fun activeApiKey(): String = when (provider) {
@@ -101,6 +102,7 @@ class SettingsRepository(context: Context) {
             maxSteps = prefs.getInt(KEY_MAX_STEPS, 30).coerceIn(5, 100),
             preferSplitScreen = prefs.getBoolean(KEY_PREFER_SPLIT, true),
             sendScreenshot = prefs.getBoolean(KEY_SEND_SCREENSHOT, true),
+            keepAwakeWhileLocked = prefs.getBoolean(KEY_KEEP_AWAKE_LOCKED, true),
             remoteMacBrainUrl = prefs.getString(KEY_REMOTE_URL, "") ?: ""
         )
     }
@@ -119,6 +121,7 @@ class SettingsRepository(context: Context) {
             .putInt(KEY_MAX_STEPS, settings.maxSteps.coerceIn(5, 100))
             .putBoolean(KEY_PREFER_SPLIT, settings.preferSplitScreen)
             .putBoolean(KEY_SEND_SCREENSHOT, settings.sendScreenshot)
+            .putBoolean(KEY_KEEP_AWAKE_LOCKED, settings.keepAwakeWhileLocked)
             .putString(KEY_REMOTE_URL, settings.remoteMacBrainUrl.trim())
             .apply()
     }
@@ -155,6 +158,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_MAX_STEPS = "max_steps"
         private const val KEY_PREFER_SPLIT = "prefer_split"
         private const val KEY_SEND_SCREENSHOT = "send_screenshot"
+        private const val KEY_KEEP_AWAKE_LOCKED = "keep_awake_locked"
         private const val KEY_REMOTE_URL = "remote_url"
     }
 }
