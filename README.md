@@ -30,8 +30,8 @@ Most mobile AI agent frameworks tether your phone to a laptop over USB or local 
 | **Zero Root Required** | Yes | Yes | N/A |
 | **Stealth Background VirtualDisplay** *(never hijacks main screen)* | **Yes (via Shizuku)** | No | N/A |
 | **Multi-Turn Follow-up on Parked Live Screen** | **Yes** | Rarely | Rarely |
-| **Pure-Vision 0..1000 Grid for 3D / Unity Apps** | **Yes (1600×900)** | Partial | Partial |
-| **BYOK (Gemini / Claude / OpenRouter) + Keystore Encryption** | **Yes** | Varies | Subscription lock-in |
+| **On-Device Offline OCR + 0-Token Battle Wait** *(3D / Unity Games)* | **Yes (ML Kit + 910×512)** | Partial | Partial |
+| **BYOK (Gemini / xAI Grok / Claude / OpenRouter) + Keystore Encryption** | **Yes** | Varies | Subscription lock-in |
 
 ---
 
@@ -48,9 +48,12 @@ Powered by [Shizuku](https://shizuku.rikka.app/) (`uid=2000` UserService over AI
 - **Continue inside the same session:** If an agent stops halfway or you want to add follow-up instructions, send a follow-up right inside the same thread — full conversation turns, Working Memory (`scratchpad`), and step history carry over automatically.
 - **5-Minute Parked Background Screen:** When a turn completes or pauses, the hidden `VirtualDisplay` stays warm for 5 minutes (with 1-tap **Close** or auto-cleanup). Follow-ups resume on the **exact same live frame** with zero app reload.
 
-### 3. Hybrid Perception: Set-of-Mark (SoM) + Pure-Vision `0..1000` Grid
+### 3. Hybrid Perception: Set-of-Mark (SoM) + Offline On-Device OCR + 0-Token Smart Wait
 - **Standard Apps:** Combines pruned Accessibility trees (with automatic self-window exclusion and `[AD]` / Sponsored card filtering) with numbered Set-of-Mark bounding boxes on compact JPEG screenshots.
-- **3D / Unity / Canvas Apps (Landscape Mode):** Automatically switches the hidden VirtualDisplay to **`1600×900 @ 320dpi`** and overlays a crisp translucent cyan **`0..1000` coordinate ruler grid** (100-unit gridlines + 50-unit edge ticks) when Accessibility exposes 0 interactive nodes, plus 30s long-wait support.
+- **3D / Unity / Canvas Apps (Fast Low-Token Game Mode):**
+  - Automatically switches the hidden VirtualDisplay to **`1600×900 @ 320dpi`** and runs **bundled offline ML Kit Chinese + Latin OCR** locally (~35ms, 0 LLM tokens) to turn unlabeled 3D game text buttons into exact green numbered `[id]` SoM targets, combined with a subtle cyan `0..1000` grid for icon-only buttons.
+  - Compresses game vision frames to **`910×512` (max 2 vision tiles)** + uses a compact game-specific system prompt to cut image & prompt token cost by ~50–60% per turn.
+  - Supports **`wait_until`** (up to 3-minute 0-token local OCR/frame-diff polling during Auto-Battle and loading screens) and **`actions` batching** (up to 5 deterministic clicks/waits per LLM turn).
 
 ### 4. Multi-Provider BYOK & Rich Android UX
 - **Models:** **Google Gemini** (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`), **xAI Grok** (`grok-4-fast-non-reasoning`, `grok-4-fast-reasoning`, `grok-4`, `grok-4.7`), **Anthropic Claude** (`claude-sonnet-4-5`, `claude-haiku-4-5`, `claude-opus-4-1`), and **OpenRouter** (any vision model).

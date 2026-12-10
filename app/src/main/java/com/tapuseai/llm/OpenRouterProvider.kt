@@ -58,7 +58,7 @@ class OpenRouterProvider(
             put("messages", buildJsonArray {
                 add(buildJsonObject {
                     put("role", "system")
-                    put("content", AgentPrompts.SYSTEM_PROMPT)
+                    put("content", AgentPrompts.systemPromptFor(req))
                 })
                 add(buildJsonObject {
                     put("role", "user")

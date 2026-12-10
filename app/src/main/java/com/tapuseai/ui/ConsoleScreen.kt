@@ -125,9 +125,9 @@ private val QUICK_STARTERS = listOf(
     ),
     QuickStarter(
         title = "Star Rail Daily",
-        subtitle = "Stealth landscape: Assignments, Calyx Auto-Battle & 500/500 Daily Rewards",
+        subtitle = "Fast OCR + 0-token Auto-Battle wait: Assignments, Calyx & 500/500 Rewards",
         icon = Icons.Default.SportsEsports,
-        prompt = "打开崩坏：星穹铁道（Honkai: Star Rail），在后台横屏纯视觉模式下完成每日实训 500/500 活跃度任务：\n1. 启动并进入列车（等待加载完成，点「点击进入」/ Start，领取月卡并关闭登录弹窗或公告）。如果出现登录账号密码/验证码或需要更新下载大量资源，请用 ask_user 暂停询问。\n2. 点左上角手机菜单 -> 委托（Assignments）-> 一键领取（Claim All）-> 再次派遣（Dispatch Again），返回主界面。\n3. 点右上角星际和平指南（Interastral Peace Guide）-> 生存索引（Survival Index）-> 拟造花萼（金）（Calyx Golden）-> 传送（Teleport），选择 6 波（6 Waves）-> 开始挑战（Challenge）。\n4. 进入战斗后确认右上角自动战斗（Auto-Battle）和二倍速（2x）已开启，使用 wait(25000) 等待战斗结束；如果体力（开拓力）还充足且活跃度未满 500，可点再来一次（Challenge Again）直到消耗至少 120 点开拓力。\n5. 打开星际和平指南 -> 每日实训（Daily Training），领取所有活跃度点数和顶部 5 个星琼宝箱奖励。\n6. 严禁抽卡/跃迁、严禁消耗星琼/燃料/充值、严禁分解遗器。完成后返回简明中文总结（今日完成项、剩余开拓力、已领取奖励）。"
+        prompt = "打开崩坏：星穹铁道（Honkai: Star Rail），在后台横屏 OCR 极速模式下完成每日实训 500/500 活跃度任务：\n1. 启动并进入列车（加载时用 wait_until(wait_change=true) 0-Token 本地等待，点「点击进入」/ Start，领取月卡并关闭登录弹窗或公告）。如遇登录密码/验证码或大版本更新下载，用 ask_user 暂停询问。\n2. 点左上角手机菜单 -> 委托（Assignments）-> 一键领取（Claim All）-> 再次派遣（Dispatch Again），可用 actions 批量连点并关闭奖励弹窗返回主界面。\n3. 点右上角星际和平指南 -> 生存索引 -> 拟造花萼（金）-> 传送，选择 6 波（6 Waves）-> 开始挑战。\n4. 进入战斗后确认右上角自动战斗和二倍速已开启，立刻使用 wait_until(any_text=[\"再来一次\",\"退出关卡\",\"挑战成功\",\"Challenge Again\",\"Exit\"], ms=180000, poll_ms=3000) 0-Token 本地等待战斗结束；体力充足且活跃度未满 500 时点再来一次，直到消耗至少 120 点开拓力。\n5. 打开星际和平指南 -> 每日实训，领取所有活跃度点数和顶部 5 个星琼宝箱奖励。\n6. 严禁抽卡/跃迁、严禁消耗星琼/燃料/充值、严禁分解遗器。完成后返回简明中文总结（今日完成项、剩余开拓力、已领取奖励）。"
     )
 )
 

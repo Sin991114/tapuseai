@@ -16,7 +16,24 @@ object GameModeUtils {
 
     const val MAX_WAIT_MS = 30_000L
     const val MIN_WAIT_MS = 200L
+    const val MIN_SMART_WAIT_MS = 3_000L
+    const val DEFAULT_SMART_WAIT_MS = 60_000L
+    const val MAX_SMART_WAIT_MS = 180_000L
+    const val MIN_POLL_MS = 1_000L
+    const val DEFAULT_POLL_MS = 2_500L
+    const val MAX_POLL_MS = 10_000L
     const val MIN_GAME_MAX_STEPS = 60
+
+    /** Capture high-sharpness frame for local 0-token ML Kit OCR */
+    const val GAME_OCR_CAPTURE_LONG_EDGE = 1280
+    const val GAME_OCR_CAPTURE_QUALITY = 80
+
+    /**
+     * Token-optimized 16:9 image size sent to Vision LLMs:
+     * 910x512 fits inside strictly 2x1 (2) 512px vision tiles (~425 tokens vs 6 tiles ~1,105 tokens at 1280x720).
+     */
+    const val GAME_LLM_MAX_LONG_EDGE = 910
+    const val GAME_LLM_JPEG_QUALITY = 72
 
     val LANDSCAPE_GAME_PACKAGES: Set<String> = setOf(
         "com.HoYoverse.hkrpgoversea",
@@ -92,5 +109,13 @@ object GameModeUtils {
 
     fun clampWaitMs(requestedMs: Long?): Long {
         return (requestedMs ?: 1200L).coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)
+    }
+
+    fun clampSmartWaitMs(requestedMs: Long?): Long {
+        return (requestedMs ?: DEFAULT_SMART_WAIT_MS).coerceIn(MIN_SMART_WAIT_MS, MAX_SMART_WAIT_MS)
+    }
+
+    fun clampPollMs(requestedMs: Long?): Long {
+        return (requestedMs ?: DEFAULT_POLL_MS).coerceIn(MIN_POLL_MS, MAX_POLL_MS)
     }
 }

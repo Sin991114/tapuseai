@@ -55,7 +55,7 @@ class ClaudeProvider(
             put("model", model)
             put("max_tokens", 1024)
             put("temperature", 0.2)
-            put("system", AgentPrompts.SYSTEM_PROMPT)
+            put("system", AgentPrompts.systemPromptFor(req))
             put("messages", buildJsonArray {
                 add(buildJsonObject {
                     put("role", "user")

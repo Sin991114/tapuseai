@@ -168,24 +168,32 @@ object UiNodeFilter {
             }
         }
 
-        sb.appendLine("INTERACTIVE_ELEMENTS (SoM IDs match red boxes on screenshot):")
-        for (e in elements) {
-            val flags = buildList {
-                if (e.editable) add("EDIT")
-                if (e.clickable) add("TAP")
-                if (e.scrollable) add("SCROLL")
-                if (e.isAd) add("AD")
-            }.joinToString(",")
-            val label = buildString {
-                if (e.text.isNotEmpty()) append("text=\"${e.text}\" ")
-                if (e.contentDesc.isNotEmpty() && e.contentDesc != e.text) append("desc=\"${e.contentDesc}\" ")
-                if (e.hintText.isNotEmpty()) append("hint=\"${e.hintText}\" ")
-                if (e.resourceId.isNotEmpty()) append("rid=${e.resourceId} ")
-            }.trim()
-            sb.appendLine(
-                "  [${e.id}] win=${e.windowId} ${e.role}($flags) " +
-                    "at=(${e.boundsNorm.centerX},${e.boundsNorm.centerY}) $label"
-            )
+        val isPureOcrList = elements.isNotEmpty() && elements.all { it.role == "OcrText" }
+        if (isPureOcrList) {
+            sb.appendLine("INTERACTIVE_ELEMENTS (green OCR boxes on screenshot — use tap_element):")
+            for (e in elements) {
+                sb.appendLine("  [${e.id}] (${e.boundsNorm.centerX},${e.boundsNorm.centerY}) \"${e.text}\"")
+            }
+        } else {
+            sb.appendLine("INTERACTIVE_ELEMENTS (SoM IDs match red boxes on screenshot):")
+            for (e in elements) {
+                val flags = buildList {
+                    if (e.editable) add("EDIT")
+                    if (e.clickable) add("TAP")
+                    if (e.scrollable) add("SCROLL")
+                    if (e.isAd) add("AD")
+                }.joinToString(",")
+                val label = buildString {
+                    if (e.text.isNotEmpty()) append("text=\"${e.text}\" ")
+                    if (e.contentDesc.isNotEmpty() && e.contentDesc != e.text) append("desc=\"${e.contentDesc}\" ")
+                    if (e.hintText.isNotEmpty()) append("hint=\"${e.hintText}\" ")
+                    if (e.resourceId.isNotEmpty()) append("rid=${e.resourceId} ")
+                }.trim()
+                sb.appendLine(
+                    "  [${e.id}] win=${e.windowId} ${e.role}($flags) " +
+                        "at=(${e.boundsNorm.centerX},${e.boundsNorm.centerY}) $label"
+                )
+            }
         }
 
         if (snippets.isNotEmpty()) {

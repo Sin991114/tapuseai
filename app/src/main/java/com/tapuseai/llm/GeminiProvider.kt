@@ -60,7 +60,7 @@ class GeminiProvider(
         return buildJsonObject {
             put("systemInstruction", buildJsonObject {
                 put("parts", buildJsonArray {
-                    add(buildJsonObject { put("text", AgentPrompts.SYSTEM_PROMPT) })
+                    add(buildJsonObject { put("text", AgentPrompts.systemPromptFor(req)) })
                 })
             })
             put("contents", buildJsonArray {

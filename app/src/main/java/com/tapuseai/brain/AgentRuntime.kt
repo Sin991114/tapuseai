@@ -313,10 +313,17 @@ object AgentRuntime {
                         action: AgentAction,
                         observation: ScreenObservation,
                         preferAdjacentSplit: Boolean
+                    ): ActionResult = execute(action, observation, preferAdjacentSplit, onProgress = {})
+
+                    override suspend fun execute(
+                        action: AgentAction,
+                        observation: ScreenObservation,
+                        preferAdjacentSplit: Boolean,
+                        onProgress: (String) -> Unit
                     ): ActionResult {
                         val svc = TapUseAccessibilityService.current()
                             ?: throw IllegalStateException("Accessibility service disconnected")
-                        return svc.executor.execute(action, observation, preferAdjacentSplit)
+                        return svc.executor.execute(action, observation, preferAdjacentSplit, onProgress)
                     }
                 }
             }

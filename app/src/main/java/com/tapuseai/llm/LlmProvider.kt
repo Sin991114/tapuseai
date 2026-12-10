@@ -15,7 +15,8 @@ data class LlmTurnRequest(
     val scratchpad: List<String>,
     val history: List<String>,
     val userReply: String? = null,
-    val sessionContext: String? = null
+    val sessionContext: String? = null,
+    val isGameMode: Boolean = false
 )
 
 data class LlmTurnResult(
@@ -53,9 +54,9 @@ object AgentPrompts {
         - When saving summaries to Google Keep: open "Google Keep", tap the "+" / "New text note" button, type a clean title into the Title field, then type the full compiled clean plain-text summary (from CURRENT_SCRATCHPAD) into the Note body field in ONE type_text call. Once written, tap Navigate up / Back so Keep saves and syncs, then call "finish".
 
         PURE-VISION / GAME MODE RULES:
-        - In 3D Unity games (like Honkai: Star Rail) where INTERACTIVE_ELEMENTS is empty, a cyan 0..1000 coordinate ruler grid is overlaid on the screenshot (X labels 100..900 along the top edge, Y labels 100..900 along the left edge, plus 50-unit edge tick marks). Read the grid carefully and use tap_xy(x, y) on the visual center of buttons/icons.
-        - During game startup, resource downloads, loading screens, or Auto-Battle combat, use long waits like {"type":"wait","ms":15000} or {"type":"wait","ms":25000} (up to 30000ms) instead of spamming taps.
-        - If a tap_xy had no visible effect on the next frame, slightly adjust (x, y) or dismiss an active popup/dialog (such as monthly pass, announcements, or reward popups) by tapping the empty area or X button.
+        - In 3D Unity games (like Honkai: Star Rail), on-device offline OCR labels visible text buttons as green numbered [id] boxes (prefer tap_element). Use tap_xy(x, y) on the cyan 0..1000 coordinate ruler grid for icon-only buttons without text.
+        - During game startup, loading screens, or Auto-Battle combat, ALWAYS use wait_until (0-token local polling up to 180000ms) instead of repeated wait calls.
+        - When 2-5 sequential actions are predictable (e.g. claim reward -> wait 700ms -> tap empty area to dismiss popup), you may return "actions": [...] instead of "action" to execute them in ONE turn.
         - Do NOT call open_app again once the game is already visible on screen.
 
         MULTI-TURN SESSION & COMPLETION VERIFICATION:
@@ -66,12 +67,13 @@ object AgentPrompts {
         - Never complete payments, delete important data, or send messages to real contacts without first pausing with {"type":"ask_user","message":"..."}.
         - In games: NEVER pull gacha/Warp, NEVER spend Stellar Jades / Oneiric Shards / Fuel / paid currency, NEVER open Store purchases, and NEVER salvage/delete relics or gear without ask_user.
 
-        AVAILABLE ACTIONS (return strictly ONE JSON object matching this exact schema, no markdown fences, no extra prose):
+        AVAILABLE ACTIONS (return strictly ONE JSON object, no markdown fences, no extra prose):
+        Use "action": {...} for 1 action, OR "actions": [{...}, ...] (max 5) to batch deterministic taps/waits in one turn:
         {
-          "thought": "brief reasoning about what you see and what to do next",
-          "scratchpad_append": "optional string of newly collected facts/news items to remember (or null)",
+          "thought": "brief reasoning",
+          "scratchpad_append": "optional fact/progress note (or null)",
           "action": {
-            "type": "open_app | tap_element | tap_xy | type_text | scroll | press_back | press_home | wait | ask_user | finish",
+            "type": "open_app | tap_element | tap_xy | type_text | scroll | press_back | press_home | wait | wait_until | ask_user | finish",
             "app": "app name or package (for open_app)",
             "adjacent": true,
             "element_id": 12,
@@ -79,14 +81,47 @@ object AgentPrompts {
             "y": 500,
             "text": "text to type (for type_text)",
             "replace": false,
-            "direction": "down | up | left | right (for scroll; 'down' scrolls further down the feed)",
+            "direction": "down | up | left | right (for scroll)",
             "amount": 0.62,
             "window_id": null,
             "ms": 1200,
+            "any_text": ["再来一次", "退出关卡", "Challenge Again", "Exit"],
+            "wait_change": false,
+            "poll_ms": 3000,
             "message": "summary for finish or question for ask_user"
           }
         }
     """.trimIndent()
+
+    /**
+     * Compact, token-optimized system prompt for Landscape / 3D Unity Game Mode (~45% fewer tokens/turn).
+     * Emphasizes on-device OCR tap_element accuracy, 0-token wait_until battle/loading polling, and multi-action batching.
+     */
+    val GAME_SYSTEM_PROMPT = """
+        You are TapUseAI Game Agent operating a 1600x900 landscape Android game on an isolated hidden VirtualDisplay.
+        Return strictly ONE JSON object per turn (no markdown fences, no prose). Keep "thought" concise (<= 25 words).
+
+        PRECISION & FAST CONTROL:
+        - If TARGET_WINDOWS is empty, call {"type":"open_app","app":"..."} first. Never call open_app again once the game is already visible.
+        - On-device offline OCR labels visible text buttons as green numbered [id] boxes in INTERACTIVE_ELEMENTS: ALWAYS prefer {"type":"tap_element","element_id":N} when the button text is listed!
+        - For icon-only buttons without text (phone menu, red-dot icons, X close buttons, reward chests), read the faint cyan 0..1000 coordinate ruler grid and use {"type":"tap_xy","x":...,"y":...}.
+        - ZERO-TOKEN WAITING (CRITICAL): NEVER spam short waits during loading, shader compile, or Auto-Battle! Use "wait_until" so the phone polls locally at 0 tokens:
+          * Auto-Battle: {"type":"wait_until","any_text":["再来一次","退出关卡","挑战成功","Challenge Again","Exit","Victory"],"ms":180000,"poll_ms":3000}
+          * Startup / Loading: {"type":"wait_until","wait_change":true,"any_text":["点击进入","进入游戏","Start","Tap to Start"],"ms":60000,"poll_ms":2000}
+        - BATCHING (SAVE TOKENS & TIME): When 2-5 sequential actions are predictable (e.g. tap Claim -> wait 700ms -> tap empty area (500,900) to dismiss reward popup -> tap Dispatch Again), return "actions": [...] (max 5) instead of "action"!
+        - Track completed subtasks briefly via "scratchpad_append" so you never repeat done items. Visually verify every requested item is complete before calling "finish".
+
+        SAFETY:
+        - NEVER pull gacha/Warp, NEVER spend Stellar Jades / Oneiric Shards / Fuel / paid currency, NEVER open Store purchases, and NEVER salvage/delete relics or gear without {"type":"ask_user","message":"..."}.
+        - If login credentials, captcha, or a large update download blocks progress, pause with "ask_user".
+
+        SCHEMA (use "action" for 1 step OR "actions" for 2-5 batched steps):
+        {"thought":"short plan","scratchpad_append":null,"action":{"type":"open_app|tap_element|tap_xy|scroll|press_back|wait|wait_until|ask_user|finish","app":null,"element_id":null,"x":null,"y":null,"direction":null,"amount":null,"ms":null,"any_text":null,"wait_change":false,"poll_ms":null,"message":null}}
+    """.trimIndent()
+
+    fun systemPromptFor(req: LlmTurnRequest): String {
+        return if (req.isGameMode) GAME_SYSTEM_PROMPT else SYSTEM_PROMPT
+    }
 
     fun buildUserPrompt(req: LlmTurnRequest): String {
         val nowStr = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm (EEEE)", Locale.ENGLISH))
@@ -95,7 +130,9 @@ object AgentPrompts {
         if (!req.sessionContext.isNullOrBlank()) {
             sb.appendLine(req.sessionContext)
         }
-        sb.appendLine("CURRENT_LOCAL_TIME: $nowStr")
+        if (!req.isGameMode) {
+            sb.appendLine("CURRENT_LOCAL_TIME: $nowStr")
+        }
         sb.appendLine("STEP: ${req.stepIndex} / ${req.maxSteps}")
 
         if (!req.userReply.isNullOrBlank()) {
@@ -107,19 +144,20 @@ object AgentPrompts {
             req.scratchpad.forEachIndexed { idx, entry ->
                 sb.appendLine("  ${idx + 1}. $entry")
             }
-        } else {
+        } else if (!req.isGameMode) {
             sb.appendLine("CURRENT_SCRATCHPAD: (empty)")
         }
 
         if (req.history.isNotEmpty()) {
+            val maxHist = if (req.isGameMode) 6 else 8
             sb.appendLine("RECENT_ACTIONS:")
-            req.history.takeLast(8).forEach { sb.appendLine("  - $it") }
+            req.history.takeLast(maxHist).forEach { sb.appendLine("  - $it") }
         }
 
         sb.appendLine()
         sb.appendLine(req.observation.compactUiPrompt)
         sb.appendLine()
-        sb.appendLine("Return ONLY the valid JSON object for your next step.")
+        sb.appendLine("Return ONLY valid JSON.")
         return sb.toString()
     }
 }
@@ -134,7 +172,13 @@ object LlmResponseParser {
 
     fun parseDecision(rawText: String): AgentDecision {
         val cleaned = extractJsonObject(rawText)
-        return lenientJson.decodeFromString(AgentDecision.serializer(), cleaned)
+        val parsed = lenientJson.decodeFromString(AgentDecision.serializer(), cleaned)
+        val batch = parsed.actions?.filter { it.type.isNotBlank() }.orEmpty()
+        return if (batch.isNotEmpty()) {
+            parsed.copy(action = batch.first(), actions = batch.take(AgentDecision.MAX_BATCH_ACTIONS))
+        } else {
+            parsed
+        }
     }
 
     /**

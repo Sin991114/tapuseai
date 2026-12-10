@@ -4,6 +4,9 @@ import com.tapuseai.data.AgentSettings
 import com.tapuseai.data.SessionTurn
 import com.tapuseai.llm.LlmProvider
 import com.tapuseai.llm.LlmTurnRequest
+import com.tapuseai.perception.GameModeUtils
+import com.tapuseai.protocol.ActionResult
+import com.tapuseai.protocol.AgentAction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -98,6 +101,11 @@ class OnDeviceBrain(
                 )
 
                 currentCoroutineContext().ensureActive()
+                val isGameMode = GameModeUtils.isLandscapeGoal(goal) ||
+                    (continuation != null && GameModeUtils.isLandscapeGoal(continuation.originalGoal)) ||
+                    observation.targetWindows.any { GameModeUtils.isLandscapePackage(it.packageName) } ||
+                    observation.compactUiPrompt.contains("GAME_MODE")
+
                 callbacks.onStatus("$stepLabel: Thinking (${provider.name})...")
 
                 val turnResult = try {
@@ -110,7 +118,8 @@ class OnDeviceBrain(
                             scratchpad = scratchpad.toList(),
                             history = history.toList(),
                             userReply = pendingUserReply,
-                            sessionContext = sessionContext
+                            sessionContext = sessionContext,
+                            isGameMode = isGameMode
                         )
                     )
                 } catch (ce: CancellationException) {
@@ -149,18 +158,61 @@ class OnDeviceBrain(
                     scratchpad.add(delta)
                 }
 
-                val action = decision.action
-                val actionDesc = formatActionShort(action)
+                val actionsToRun = decision.resolvedActions()
+                val executedDescs = mutableListOf<String>()
+                val executedResults = mutableListOf<ActionResult>()
+                var terminalFinishAction: AgentAction? = null
+                var terminalAskAction: AgentAction? = null
 
-                if (action.type.equals("finish", ignoreCase = true)) {
-                    val summary = action.message?.takeIf { it.isNotBlank() }
+                for ((idx, subAction) in actionsToRun.withIndex()) {
+                    currentCoroutineContext().ensureActive()
+                    val subType = subAction.type.lowercase()
+                    if (subType == "finish") {
+                        terminalFinishAction = subAction
+                        break
+                    }
+                    if (subType == "ask_user") {
+                        terminalAskAction = subAction
+                        break
+                    }
+
+                    val subDesc = formatActionShort(subAction)
+                    val prefix = if (actionsToRun.size > 1) {
+                        "$stepLabel [${idx + 1}/${actionsToRun.size}]"
+                    } else {
+                        stepLabel
+                    }
+                    callbacks.onStatus("$prefix: $subDesc")
+
+                    val execResult = driver.execute(
+                        action = subAction,
+                        observation = observation,
+                        preferAdjacentSplit = settings.preferSplitScreen,
+                        onProgress = { progressMsg ->
+                            callbacks.onStatus("$prefix: $progressMsg")
+                        }
+                    )
+                    executedDescs.add(subDesc)
+                    executedResults.add(execResult)
+                    if (!execResult.success) {
+                        break
+                    }
+                }
+
+                if (terminalFinishAction != null) {
+                    val summary = terminalFinishAction.message?.takeIf { it.isNotBlank() }
                         ?: scratchpad.joinToString("\n")
-                        .ifBlank { "Task completed." }
+                            .ifBlank { "Task completed." }
+                    val summaryAction = if (executedDescs.isNotEmpty()) {
+                        "batch(${executedDescs.size + 1}): ${executedDescs.joinToString(" -> ")} -> finish"
+                    } else {
+                        "finish"
+                    }
                     callbacks.onStep(
                         record = StepRecord(
                             stepIndex = globalStep,
                             thought = decision.thought,
-                            actionSummary = "finish",
+                            actionSummary = summaryAction,
                             resultSummary = summary,
                             success = true,
                             scratchpadDelta = delta,
@@ -176,8 +228,8 @@ class OnDeviceBrain(
                     return
                 }
 
-                if (action.type.equals("ask_user", ignoreCase = true)) {
-                    val question = action.message ?: "Confirm whether to proceed?"
+                if (terminalAskAction != null) {
+                    val question = terminalAskAction.message ?: "Confirm whether to proceed?"
                     callbacks.onStep(
                         record = StepRecord(
                             stepIndex = globalStep,
@@ -204,14 +256,22 @@ class OnDeviceBrain(
                     continue
                 }
 
-                callbacks.onStatus("$stepLabel: $actionDesc")
-                val execResult = driver.execute(
-                    action = action,
-                    observation = observation,
-                    preferAdjacentSplit = settings.preferSplitScreen
-                )
+                val actionDesc = if (executedDescs.size <= 1) {
+                    executedDescs.firstOrNull() ?: formatActionShort(decision.action)
+                } else {
+                    "batch(${executedDescs.size}): ${executedDescs.joinToString(" -> ")}"
+                }
+                val allOk = executedResults.isNotEmpty() && executedResults.all { it.success }
+                val combinedResultMsg = if (executedResults.size <= 1) {
+                    executedResults.firstOrNull()?.message ?: "No action executed"
+                } else {
+                    executedResults.joinToString(" | ") { r ->
+                        "${if (r.success) "OK" else "FAIL"}: ${r.message.take(45)}"
+                    }
+                }
+
                 history.add(
-                    "Step $globalStep: $actionDesc -> ${if (execResult.success) "OK" else "FAIL"} (${execResult.message.take(70)}) | thought: ${decision.thought.take(90)}"
+                    "Step $globalStep: $actionDesc -> ${if (allOk) "OK" else "FAIL"} (${combinedResultMsg.take(80)}) | thought: ${decision.thought.take(70)}"
                 )
 
                 callbacks.onStep(
@@ -219,8 +279,8 @@ class OnDeviceBrain(
                         stepIndex = globalStep,
                         thought = decision.thought,
                         actionSummary = actionDesc,
-                        resultSummary = execResult.message,
-                        success = execResult.success,
+                        resultSummary = combinedResultMsg,
+                        success = allOk,
                         scratchpadDelta = delta,
                         promptTokens = turnResult.promptTokens,
                         outputTokens = turnResult.outputTokens,
@@ -266,13 +326,18 @@ class OnDeviceBrain(
         }
     }.trim()
 
-    private fun formatActionShort(a: com.tapuseai.protocol.AgentAction): String = when (a.type.lowercase()) {
+    private fun formatActionShort(a: AgentAction): String = when (a.type.lowercase()) {
         "open_app" -> "open_app(${a.app})"
         "tap_element" -> "tap([${a.elementId}])"
         "tap_xy" -> "tap_xy(${a.x}, ${a.y})"
         "type_text" -> "type([${a.elementId ?: "focused"}], ${a.text?.length ?: 0} chars)"
         "scroll" -> "scroll(${a.direction ?: "down"})"
         "wait" -> "wait(${a.ms ?: 1200}ms)"
+        "wait_until" -> {
+            val targets = a.anyText?.take(2)?.joinToString("/").orEmpty()
+            val sec = (a.ms ?: 60_000L) / 1000L
+            if (targets.isNotEmpty()) "wait_until([$targets], ${sec}s)" else "wait_until(change, ${sec}s)"
+        }
         else -> a.type
     }
 }

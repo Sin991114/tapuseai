@@ -100,20 +100,49 @@ class ScreenObserver(private val service: AccessibilityService) {
         val filtered = UiNodeFilter.filterNodes(rawNodes, screenW, screenH)
         val isSplitScreen = visibleAppWindowCount >= 2
 
-        val isPureVision = filtered.elements.isEmpty() &&
+        val isGameCanvas = filtered.elements.isEmpty() &&
             targetWindows.any { GameModeUtils.isLandscapePackage(it.packageName) }
+        val activePkg = targetWindows.firstOrNull()?.packageName.orEmpty()
+        val activeWinId = targetWindows.firstOrNull()?.windowId ?: Display.DEFAULT_DISPLAY
+
+        var effectiveElements = filtered.elements
+        var usedOnDeviceOcr = false
 
         val somBase64 = if (includeScreenshot) {
             val t0 = System.currentTimeMillis()
             val bmp = takeScreenshotRespectingCooldown()
             if (bmp != null) {
                 try {
-                    val encoded = if (isPureVision) {
-                        SomRenderer.renderWithCoordinateGrid(bmp, maxLongEdge = 1280, jpegQuality = 82)
+                    val encoded = if (isGameCanvas) {
+                        val ocrElements = OnDeviceOcrEngine.recognizeElements(
+                            bitmap = bmp,
+                            displayWidth = screenW,
+                            displayHeight = screenH,
+                            windowId = activeWinId,
+                            packageName = activePkg
+                        )
+                        if (ocrElements.isNotEmpty()) {
+                            effectiveElements = ocrElements
+                            usedOnDeviceOcr = true
+                            SomRenderer.renderGameHybridJpegBase64(
+                                sourceBitmap = bmp,
+                                ocrElements = ocrElements,
+                                maxLongEdge = GameModeUtils.GAME_LLM_MAX_LONG_EDGE,
+                                jpegQuality = GameModeUtils.GAME_LLM_JPEG_QUALITY,
+                                coordWidthPx = screenW,
+                                coordHeightPx = screenH
+                            )
+                        } else {
+                            SomRenderer.renderWithCoordinateGrid(
+                                sourceBitmap = bmp,
+                                maxLongEdge = GameModeUtils.GAME_LLM_MAX_LONG_EDGE,
+                                jpegQuality = GameModeUtils.GAME_LLM_JPEG_QUALITY
+                            )
+                        }
                     } else {
                         SomRenderer.renderAnnotatedJpegBase64(bmp, filtered.elements)
                     }
-                    Log.i("TapUseAI", "Screenshot + ${if (isPureVision) "Grid" else "SoM"} ok in ${System.currentTimeMillis() - t0}ms (${encoded.length / 1024}KB b64, ${filtered.elements.size} elems, ${targetWindows.size} wins)")
+                    Log.i("TapUseAI", "Screenshot + ${if (usedOnDeviceOcr) "OCR-Hybrid" else if (isGameCanvas) "Grid" else "SoM"} ok in ${System.currentTimeMillis() - t0}ms (${encoded.length / 1024}KB b64, ${effectiveElements.size} elems, ${targetWindows.size} wins)")
                     encoded
                 } finally {
                     bmp.recycle()
@@ -127,10 +156,16 @@ class ScreenObserver(private val service: AccessibilityService) {
         }
 
         val compactPrompt = buildString {
-            if (isPureVision) {
+            if (usedOnDeviceOcr) {
+                appendLine(
+                    "OCR_HYBRID_GAME_MODE: On-device offline OCR found ${effectiveElements.size} clickable text buttons (green [id] boxes). " +
+                        "Prefer tap_element(element_id) for labeled buttons; use tap_xy(x, y) with the cyan 0..1000 grid for icon-only buttons. " +
+                        "Use wait_until(any_text=[...]) during loading or Auto-Battle to wait locally at 0 tokens."
+                )
+            } else if (isGameCanvas) {
                 appendLine(
                     "PURE_VISION_GAME_MODE: Accessibility tree is empty (3D/Unity game canvas). " +
-                        "Read the cyan 0..1000 coordinate ruler grid drawn on the screenshot and use tap_xy(x, y)."
+                        "Read the cyan 0..1000 coordinate ruler grid drawn on the screenshot and use tap_xy(x, y), or wait_until(wait_change=true) if loading."
                 )
             }
             append(
@@ -140,7 +175,7 @@ class ScreenObserver(private val service: AccessibilityService) {
                     isWideScreen = isWideScreen,
                     isSplitScreen = isSplitScreen,
                     windows = targetWindows,
-                    elements = filtered.elements,
+                    elements = effectiveElements,
                     snippets = filtered.textSnippets
                 )
             )
@@ -153,7 +188,7 @@ class ScreenObserver(private val service: AccessibilityService) {
             isWideScreen = isWideScreen,
             isSplitScreen = isSplitScreen,
             targetWindows = targetWindows,
-            elements = filtered.elements,
+            elements = effectiveElements,
             textSnippets = filtered.textSnippets,
             compactUiPrompt = compactPrompt,
             somImageBase64 = somBase64
@@ -265,6 +300,8 @@ class ScreenObserver(private val service: AccessibilityService) {
             child.recycle()
         }
     }
+
+    internal suspend fun captureBitmapForPolling(): Bitmap? = takeScreenshotRespectingCooldown()
 
     private suspend fun takeScreenshotRespectingCooldown(): Bitmap? {
         val elapsed = System.currentTimeMillis() - lastScreenshotAtMs

@@ -9,7 +9,10 @@ import android.util.Log
 import android.view.KeyEvent
 import com.tapuseai.brain.DeviceDriver
 import com.tapuseai.perception.CoordinateMapper
+import com.tapuseai.perception.FrameDiffUtils
 import com.tapuseai.perception.GameModeUtils
+import com.tapuseai.perception.OcrElementBuilder
+import com.tapuseai.perception.OnDeviceOcrEngine
 import com.tapuseai.perception.SomRenderer
 import com.tapuseai.perception.UiNodeFilter
 import com.tapuseai.protocol.ActionResult
@@ -17,11 +20,14 @@ import com.tapuseai.protocol.AgentAction
 import com.tapuseai.protocol.NormRect
 import com.tapuseai.protocol.PixelRect
 import com.tapuseai.protocol.ScreenObservation
+import com.tapuseai.protocol.UiElement
 import com.tapuseai.protocol.WindowSnapshot
 import com.tapuseai.service.TapUseAccessibilityService
 import com.tapuseai.util.TextFormatter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -82,38 +88,81 @@ class VirtualDisplayDriver(
 
         // 1. Read UI tree strictly scoped to our hidden virtual display (if Accessibility is on)
         val a11y = TapUseAccessibilityService.current()
-        val (rawWindows, elements, snippets) = if (a11y != null) {
+        val (rawWindows, a11yElements, snippets) = if (a11y != null) {
             a11y.observer.collectForDisplay(id, widthPx, heightPx)
         } else {
             Triple(emptyList(), emptyList(), emptyList())
         }
 
-        // 2. Capture frame directly from the virtual display's ImageReader Surface
-        val captureLongEdge = if (isLandscape || elements.isEmpty()) 1280 else 1080
-        val captureQuality = if (isLandscape || elements.isEmpty()) 82 else 78
+        // 2. Capture frame directly from the virtual display's ImageReader Surface.
+        // In Game / Pure-Vision mode (0 Accessibility elements), capture sharp 1280px for local 0-token ML Kit OCR,
+        // then downscale the annotated JPEG to 910x512 (strictly 2 vision tiles -> ~61% fewer image tokens!).
+        val isCanvasSurface = isLandscape || a11yElements.isEmpty()
+        val captureLongEdge = if (isCanvasSurface) GameModeUtils.GAME_OCR_CAPTURE_LONG_EDGE else 1080
+        val captureQuality = if (isCanvasSurface) GameModeUtils.GAME_OCR_CAPTURE_QUALITY else 78
         val rawJpeg = if (includeScreenshot) service.captureJpeg(captureLongEdge, captureQuality) else null
         val hasRenderedFrame = rawJpeg != null && rawJpeg.isNotEmpty()
-        val isPureVisionMode = elements.isEmpty() && hasRenderedFrame
+
+        // If Unity/3D canvas exposed no Accessibility window yet, synthesize window info when we have a live frame
+        val effectiveWindows = if (rawWindows.isEmpty() && hasRenderedFrame && lastLaunchedPackage != null) {
+            listOf(
+                WindowSnapshot(
+                    windowId = id,
+                    packageName = lastLaunchedPackage!!,
+                    title = "Active Game / Vision Surface",
+                    boundsPx = PixelRect(0, 0, widthPx, heightPx),
+                    boundsNorm = NormRect(0, 0, 1000, 1000),
+                    isFocused = true
+                )
+            )
+        } else {
+            rawWindows
+        }
+        val activePackageName = effectiveWindows.firstOrNull()?.packageName ?: lastLaunchedPackage.orEmpty()
+
+        var effectiveElements: List<UiElement> = a11yElements
+        var usedOnDeviceOcr = false
 
         val somBase64 = if (hasRenderedFrame) {
             val bmp = BitmapFactory.decodeByteArray(rawJpeg!!, 0, rawJpeg.size)
             if (bmp != null) {
                 try {
-                    if (elements.isNotEmpty()) {
+                    if (a11yElements.isNotEmpty()) {
                         SomRenderer.renderAnnotatedJpegBase64(
                             sourceBitmap = bmp,
-                            elements = elements,
+                            elements = a11yElements,
                             maxLongEdge = captureLongEdge,
                             jpegQuality = captureQuality,
                             coordWidthPx = widthPx,
                             coordHeightPx = heightPx
                         )
                     } else {
-                        SomRenderer.renderWithCoordinateGrid(
-                            sourceBitmap = bmp,
-                            maxLongEdge = captureLongEdge,
-                            jpegQuality = captureQuality
+                        // Run offline on-device Chinese + Latin OCR (0 tokens, ~35ms)
+                        val ocrElements = OnDeviceOcrEngine.recognizeElements(
+                            bitmap = bmp,
+                            displayWidth = widthPx,
+                            displayHeight = heightPx,
+                            windowId = id,
+                            packageName = activePackageName
                         )
+                        if (ocrElements.isNotEmpty()) {
+                            effectiveElements = ocrElements
+                            usedOnDeviceOcr = true
+                            SomRenderer.renderGameHybridJpegBase64(
+                                sourceBitmap = bmp,
+                                ocrElements = ocrElements,
+                                maxLongEdge = GameModeUtils.GAME_LLM_MAX_LONG_EDGE,
+                                jpegQuality = GameModeUtils.GAME_LLM_JPEG_QUALITY,
+                                coordWidthPx = widthPx,
+                                coordHeightPx = heightPx
+                            )
+                        } else {
+                            SomRenderer.renderWithCoordinateGrid(
+                                sourceBitmap = bmp,
+                                maxLongEdge = GameModeUtils.GAME_LLM_MAX_LONG_EDGE,
+                                jpegQuality = GameModeUtils.GAME_LLM_JPEG_QUALITY
+                            )
+                        }
                     }
                 } finally {
                     bmp.recycle()
@@ -128,32 +177,23 @@ class VirtualDisplayDriver(
             null
         }
 
-        // If Unity/3D canvas exposed no Accessibility window yet, synthesize window info when we have a live frame
-        val effectiveWindows = if (rawWindows.isEmpty() && hasRenderedFrame && lastLaunchedPackage != null) {
-            listOf(
-                WindowSnapshot(
-                    windowId = id,
-                    packageName = lastLaunchedPackage!!,
-                    title = "Active Pure-Vision Surface",
-                    boundsPx = PixelRect(0, 0, widthPx, heightPx),
-                    boundsNorm = NormRect(0, 0, 1000, 1000),
-                    isFocused = true
-                )
-            )
-        } else {
-            rawWindows
-        }
+        val isPureVisionMode = a11yElements.isEmpty() && hasRenderedFrame
 
         val compactPrompt = buildString {
             appendLine(
                 "EXECUTION_MODE: STEALTH_BACKGROUND_VIRTUAL_DISPLAY " +
-                    "(displayId=$id, ${widthPx}x${heightPx} ${if (isLandscape) "LANDSCAPE" else "PORTRAIT"} — isolated from user's physical screen)"
+                    "(displayId=$id, ${widthPx}x${heightPx} ${if (isLandscape) "LANDSCAPE" else "PORTRAIT"})"
             )
-            if (isPureVisionMode) {
+            if (usedOnDeviceOcr) {
                 appendLine(
-                    "PURE_VISION_GAME_MODE: Accessibility tree is empty (3D/Unity game canvas). " +
-                        "Read the cyan 0..1000 coordinate ruler grid drawn on the screenshot (X across top edge, Y down left edge) " +
-                        "and use tap_xy(x, y) to click buttons accurately. Do NOT call open_app again if the target game is already visible."
+                    "OCR_HYBRID_GAME_MODE: On-device offline OCR found ${effectiveElements.size} exact clickable text labels (green [id] boxes). " +
+                        "Prefer tap_element(element_id) for labeled buttons; use tap_xy(x, y) with the faint cyan 0..1000 grid ONLY for icon-only buttons without text. " +
+                        "For loading or Auto-Battle, use wait_until(any_text=[...]) so the phone waits locally at 0 tokens."
+                )
+            } else if (isPureVisionMode) {
+                appendLine(
+                    "PURE_VISION_GAME_MODE: No Accessibility or OCR text detected yet (3D/Unity loading or graphics screen). " +
+                        "Use tap_xy(x, y) on the cyan 0..1000 grid, or wait_until(wait_change=true) while loading."
                 )
             }
             append(
@@ -163,7 +203,7 @@ class VirtualDisplayDriver(
                     isWideScreen = isLandscape,
                     isSplitScreen = false,
                     windows = effectiveWindows,
-                    elements = elements,
+                    elements = effectiveElements,
                     snippets = snippets
                 )
             )
@@ -176,7 +216,7 @@ class VirtualDisplayDriver(
             isWideScreen = isLandscape,
             isSplitScreen = false,
             targetWindows = effectiveWindows,
-            elements = elements,
+            elements = effectiveElements,
             textSnippets = snippets,
             compactUiPrompt = compactPrompt,
             somImageBase64 = somBase64
@@ -187,6 +227,13 @@ class VirtualDisplayDriver(
         action: AgentAction,
         observation: ScreenObservation,
         preferAdjacentSplit: Boolean
+    ): ActionResult = execute(action, observation, preferAdjacentSplit, onProgress = {})
+
+    override suspend fun execute(
+        action: AgentAction,
+        observation: ScreenObservation,
+        preferAdjacentSplit: Boolean,
+        onProgress: (String) -> Unit
     ): ActionResult = withContext(Dispatchers.IO) {
         var id = if (displayId > 0) displayId else ensureActiveDisplay()
         when (action.type.lowercase()) {
@@ -214,15 +261,19 @@ class VirtualDisplayDriver(
                 val el = observation.elements.firstOrNull { it.id == action.elementId }
                     ?: return@withContext ActionResult(false, "Element [${action.elementId}] not found")
                 val ok = service.tap(el.boundsPx.centerX.toFloat(), el.boundsPx.centerY.toFloat())
-                delay(700)
-                ActionResult(ok, if (ok) "Stealth tapped [${el.id}] on display #$id" else "Stealth tap failed")
+                delay(if (isLandscape) 550L else 650L)
+                val label = el.text.ifEmpty { el.contentDesc }.take(24)
+                ActionResult(
+                    ok,
+                    if (ok) "Stealth tapped [${el.id}]${if (label.isNotEmpty()) " '$label'" else ""} on display #$id" else "Stealth tap failed"
+                )
             }
             "tap_xy" -> {
                 val x = action.x ?: return@withContext ActionResult(false, "tap_xy missing x")
                 val y = action.y ?: return@withContext ActionResult(false, "tap_xy missing y")
                 val (px, py) = CoordinateMapper.toPixelPoint(x, y, widthPx, heightPx)
                 val ok = service.tap(px, py)
-                delay(if (isLandscape) 850L else 700L)
+                delay(if (isLandscape) 600L else 650L)
                 ActionResult(ok, if (ok) "Stealth tapped ($x,$y) -> px(${px.toInt()},${py.toInt()}) on display #$id" else "Stealth tap_xy failed")
             }
             "scroll" -> {
@@ -269,9 +320,111 @@ class VirtualDisplayDriver(
                 delay(ms)
                 ActionResult(true, "Waited ${ms}ms")
             }
+            "wait_until" -> executeLocalSmartWait(action, onProgress)
             "finish" -> ActionResult(true, action.message ?: "Completed in stealth background display")
             "ask_user" -> ActionResult(true, action.message ?: "Waiting for confirmation")
             else -> ActionResult(false, "Unsupported action: ${action.type}")
+        }
+    }
+
+    /**
+     * Zero-token local polling wait for Auto-Battle, loading screens, and reward animations.
+     * Polls Display #id locally with ML Kit OCR and/or 32x18 luminance frame diffing without
+     * spending a single LLM token until a target phrase appears or the screen visibly transitions.
+     */
+    private suspend fun executeLocalSmartWait(
+        action: AgentAction,
+        onProgress: (String) -> Unit
+    ): ActionResult {
+        val timeoutMs = GameModeUtils.clampSmartWaitMs(action.ms)
+        val pollMs = GameModeUtils.clampPollMs(action.pollMs)
+        val targets = action.anyText?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        val watchChange = action.waitChange || targets.isEmpty()
+
+        val startMs = System.currentTimeMillis()
+        var baselineThumb: IntArray? = null
+
+        if (watchChange) {
+            val baseJpeg = runCatching { service.captureJpeg(640, 65) }.getOrNull()
+            if (baseJpeg != null && baseJpeg.isNotEmpty()) {
+                val bmp = BitmapFactory.decodeByteArray(baseJpeg, 0, baseJpeg.size)
+                if (bmp != null) {
+                    try {
+                        baselineThumb = FrameDiffUtils.extractLumaFingerprint(bmp)
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            }
+        }
+
+        val targetHint = if (targets.isNotEmpty()) {
+            targets.take(3).joinToString("/")
+        } else {
+            "screen change"
+        }
+
+        var polls = 0
+        // Initial brief settle before first poll so immediate post-tap animations have started
+        delay(minOf(pollMs, 1500L))
+
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val elapsedMs = System.currentTimeMillis() - startMs
+            val elapsedSec = (elapsedMs / 1000L).coerceAtLeast(1L)
+            val totalSec = (timeoutMs / 1000L).coerceAtLeast(1L)
+
+            if (keepAwakeWhileLocked) {
+                runCatching { service.keepDisplayAwake() }
+            }
+
+            polls++
+            onProgress("0-token local wait: ${elapsedSec}s/${totalSec}s for [$targetHint] (check #$polls)")
+
+            val capLongEdge = if (targets.isNotEmpty()) GameModeUtils.GAME_OCR_CAPTURE_LONG_EDGE else 640
+            val jpeg = runCatching { service.captureJpeg(capLongEdge, 70) }.getOrNull()
+            if (jpeg != null && jpeg.isNotEmpty()) {
+                val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+                if (bmp != null) {
+                    try {
+                        if (targets.isNotEmpty()) {
+                            val texts = OnDeviceOcrEngine.extractTexts(bmp)
+                            val matched = OcrElementBuilder.matchesAnyTarget(texts, targets)
+                            if (matched != null) {
+                                Log.i(TAG, "wait_until matched '$matched' in ${elapsedSec}s ($polls local checks, 0 tokens)")
+                                return ActionResult(
+                                    true,
+                                    "Matched '$matched' after ${elapsedSec}s ($polls local checks, 0 tokens)"
+                                )
+                            }
+                        }
+
+                        if (watchChange && baselineThumb != null) {
+                            val currentThumb = FrameDiffUtils.extractLumaFingerprint(bmp)
+                            val changedRatio = FrameDiffUtils.computeChangedCellRatio(baselineThumb, currentThumb)
+                            if (changedRatio >= 0.22f) {
+                                Log.i(TAG, "wait_until detected ${(changedRatio * 100).toInt()}% screen change in ${elapsedSec}s ($polls checks, 0 tokens)")
+                                return ActionResult(
+                                    true,
+                                    "Screen changed (${(changedRatio * 100).toInt()}%) after ${elapsedSec}s ($polls local checks, 0 tokens)"
+                                )
+                            }
+                        }
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            }
+
+            if (elapsedMs >= timeoutMs) {
+                return ActionResult(
+                    true,
+                    "Local 0-token wait reached ${totalSec}s ($polls checks) without matching [$targetHint]; re-observing"
+                )
+            }
+
+            val remaining = (timeoutMs - elapsedMs).coerceAtLeast(250L)
+            delay(minOf(pollMs, remaining))
         }
     }
 

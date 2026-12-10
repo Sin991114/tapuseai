@@ -12,14 +12,20 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import com.tapuseai.perception.CoordinateMapper
+import com.tapuseai.perception.FrameDiffUtils
 import com.tapuseai.perception.GameModeUtils
+import com.tapuseai.perception.OcrElementBuilder
+import com.tapuseai.perception.OnDeviceOcrEngine
 import com.tapuseai.protocol.ActionResult
 import com.tapuseai.protocol.AgentAction
 import com.tapuseai.protocol.PixelRect
 import com.tapuseai.protocol.ScreenObservation
+import com.tapuseai.service.TapUseAccessibilityService
 import com.tapuseai.util.TextFormatter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
@@ -62,7 +68,8 @@ class ActionExecutor(private val service: AccessibilityService) {
     suspend fun execute(
         action: AgentAction,
         observation: ScreenObservation,
-        preferAdjacentSplit: Boolean
+        preferAdjacentSplit: Boolean,
+        onProgress: (String) -> Unit = {}
     ): ActionResult {
         return when (action.type.lowercase()) {
             "open_app" -> openApp(
@@ -105,9 +112,76 @@ class ActionExecutor(private val service: AccessibilityService) {
                 delay(waitMs)
                 ActionResult(true, "Waited ${waitMs}ms")
             }
+            "wait_until" -> waitUntilStandard(action, onProgress)
             "finish" -> ActionResult(true, action.message ?: "Task finished")
             "ask_user" -> ActionResult(true, action.message ?: "Paused for user confirmation")
             else -> ActionResult(false, "Unknown action type: ${action.type}")
+        }
+    }
+
+    private suspend fun waitUntilStandard(
+        action: AgentAction,
+        onProgress: (String) -> Unit
+    ): ActionResult {
+        val observer = (service as? TapUseAccessibilityService)?.observer
+            ?: return ActionResult(true, "Standard wait fallback").also { delay(GameModeUtils.clampWaitMs(action.ms)) }
+
+        val timeoutMs = GameModeUtils.clampSmartWaitMs(action.ms)
+        val pollMs = GameModeUtils.clampPollMs(action.pollMs).coerceAtLeast(2000L)
+        val targets = action.anyText?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+        val watchChange = action.waitChange || targets.isEmpty()
+
+        val startMs = System.currentTimeMillis()
+        var baselineThumb: IntArray? = null
+        if (watchChange) {
+            observer.captureBitmapForPolling()?.let { bmp ->
+                try {
+                    baselineThumb = FrameDiffUtils.extractLumaFingerprint(bmp)
+                } finally {
+                    bmp.recycle()
+                }
+            }
+        }
+
+        val targetHint = if (targets.isNotEmpty()) targets.take(3).joinToString("/") else "screen change"
+        var polls = 0
+        delay(minOf(pollMs, 1500L))
+
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val elapsedMs = System.currentTimeMillis() - startMs
+            val elapsedSec = (elapsedMs / 1000L).coerceAtLeast(1L)
+            val totalSec = (timeoutMs / 1000L).coerceAtLeast(1L)
+
+            polls++
+            onProgress("0-token local wait: ${elapsedSec}s/${totalSec}s for [$targetHint] (check #$polls)")
+
+            val bmp = observer.captureBitmapForPolling()
+            if (bmp != null) {
+                try {
+                    if (targets.isNotEmpty()) {
+                        val texts = OnDeviceOcrEngine.extractTexts(bmp)
+                        val matched = OcrElementBuilder.matchesAnyTarget(texts, targets)
+                        if (matched != null) {
+                            return ActionResult(true, "Matched '$matched' after ${elapsedSec}s ($polls local checks, 0 tokens)")
+                        }
+                    }
+                    if (watchChange && baselineThumb != null) {
+                        val cur = FrameDiffUtils.extractLumaFingerprint(bmp)
+                        val ratio = FrameDiffUtils.computeChangedCellRatio(baselineThumb, cur)
+                        if (ratio >= 0.22f) {
+                            return ActionResult(true, "Screen changed (${(ratio * 100).toInt()}%) after ${elapsedSec}s ($polls local checks, 0 tokens)")
+                        }
+                    }
+                } finally {
+                    bmp.recycle()
+                }
+            }
+
+            if (elapsedMs >= timeoutMs) {
+                return ActionResult(true, "Local 0-token wait reached ${totalSec}s ($polls checks); re-observing")
+            }
+            delay(minOf(pollMs, (timeoutMs - elapsedMs).coerceAtLeast(250L)))
         }
     }
 

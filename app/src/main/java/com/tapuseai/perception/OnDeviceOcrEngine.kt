@@ -1,0 +1,179 @@
+package com.tapuseai.perception
+
+import android.graphics.Bitmap
+import android.util.Log
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import com.tapuseai.protocol.UiElement
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+
+/**
+ * On-device offline Chinese + Latin OCR engine backed by bundled ML Kit.
+ * Turns 3D Unity / Canvas game screens (where Android Accessibility returns 0 nodes)
+ * into precise clickable Set-of-Mark targets at 0 LLM tokens (~30-60ms on Fold 7),
+ * and powers 0-token local polling during Auto-Battle and loading screens.
+ */
+object OnDeviceOcrEngine {
+
+    private const val TAG = "TapUseAI"
+    private const val OCR_TIMEOUT_MS = 2500L
+
+    private val recognizer: TextRecognizer by lazy {
+        TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+    }
+
+    /**
+     * Runs offline OCR on [bitmap] and maps recognized labels to display-space clickable [UiElement]s.
+     * Gracefully returns an empty list on any error or timeout so callers fall back cleanly.
+     */
+    suspend fun recognizeElements(
+        bitmap: Bitmap,
+        displayWidth: Int,
+        displayHeight: Int,
+        windowId: Int,
+        packageName: String
+    ): List<UiElement> {
+        val t0 = System.currentTimeMillis()
+        val result = recognizeInternal(bitmap) ?: return emptyList()
+        val rawItems = extractSplitRawItems(result)
+        val elements = OcrElementBuilder.buildElements(
+            items = rawItems,
+            bitmapWidth = bitmap.width,
+            bitmapHeight = bitmap.height,
+            displayWidth = displayWidth,
+            displayHeight = displayHeight,
+            windowId = windowId,
+            packageName = packageName
+        )
+        Log.i(
+            TAG,
+            "On-device OCR ok in ${System.currentTimeMillis() - t0}ms: ${elements.size} targets from ${rawItems.size} raw items (${bitmap.width}x${bitmap.height})"
+        )
+        return elements
+    }
+
+    /**
+     * Fast raw text extraction for zero-token [wait_until] battle/loading polling.
+     */
+    suspend fun extractTexts(bitmap: Bitmap): List<String> {
+        val result = recognizeInternal(bitmap) ?: return emptyList()
+        val texts = mutableListOf<String>()
+        for (block in result.textBlocks) {
+            for (line in block.lines) {
+                val t = line.text.trim()
+                if (t.isNotEmpty()) texts.add(t)
+            }
+        }
+        return texts
+    }
+
+    private suspend fun recognizeInternal(bitmap: Bitmap): Text? {
+        if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
+        return runCatching {
+            val image = InputImage.fromBitmap(bitmap, 0)
+            withTimeoutOrNull(OCR_TIMEOUT_MS) {
+                suspendCancellableCoroutine<Text?> { cont ->
+                    recognizer.process(image)
+                        .addOnSuccessListener { text ->
+                            if (cont.isActive) cont.resume(text)
+                        }
+                        .addOnFailureListener { err ->
+                            Log.w(TAG, "On-device OCR failed: ${err.message}")
+                            if (cont.isActive) cont.resume(null)
+                        }
+                }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "On-device OCR exception: ${err.message}")
+        }.getOrNull()
+    }
+
+    /**
+     * Splits wide horizontal lines into separate button items when ML Kit merges two adjacent
+     * game buttons (e.g., "退出关卡" and "再来一次") separated by a wide gap.
+     */
+    private fun extractSplitRawItems(result: Text): List<OcrElementBuilder.RawOcrItem> {
+        val items = mutableListOf<OcrElementBuilder.RawOcrItem>()
+        for (block in result.textBlocks) {
+            for (line in block.lines) {
+                val lineRect = line.boundingBox ?: continue
+                val lineElements = line.elements
+                if (lineElements.size <= 1) {
+                    items.add(
+                        OcrElementBuilder.RawOcrItem(
+                            text = line.text,
+                            left = lineRect.left,
+                            top = lineRect.top,
+                            right = lineRect.right,
+                            bottom = lineRect.bottom
+                        )
+                    )
+                    continue
+                }
+
+                val gapThreshold = (lineRect.height().coerceAtLeast(12) * 2.1f).toInt()
+                val groups = mutableListOf<MutableList<Text.Element>>()
+                for (el in lineElements) {
+                    val elBox = el.boundingBox ?: continue
+                    val currentGroup = groups.lastOrNull()
+                    val prevBox = currentGroup?.lastOrNull()?.boundingBox
+                    if (currentGroup != null && prevBox != null && (elBox.left - prevBox.right) <= gapThreshold) {
+                        currentGroup.add(el)
+                    } else {
+                        groups.add(mutableListOf(el))
+                    }
+                }
+
+                if (groups.size <= 1) {
+                    items.add(
+                        OcrElementBuilder.RawOcrItem(
+                            text = line.text,
+                            left = lineRect.left,
+                            top = lineRect.top,
+                            right = lineRect.right,
+                            bottom = lineRect.bottom
+                        )
+                    )
+                } else {
+                    for (group in groups) {
+                        val boxes = group.mapNotNull { it.boundingBox }
+                        if (boxes.isEmpty()) continue
+                        val joined = joinSmartTokens(group.map { it.text })
+                        items.add(
+                            OcrElementBuilder.RawOcrItem(
+                                text = joined,
+                                left = boxes.minOf { it.left },
+                                top = boxes.minOf { it.top },
+                                right = boxes.maxOf { it.right },
+                                bottom = boxes.maxOf { it.bottom }
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return items
+    }
+
+    private fun joinSmartTokens(tokens: List<String>): String {
+        val sb = StringBuilder()
+        for (raw in tokens) {
+            val t = raw.trim()
+            if (t.isEmpty()) continue
+            if (sb.isNotEmpty()) {
+                val prev = sb.last()
+                val next = t.first()
+                if (prev.code < 128 && next.code < 128 && (prev.isLetterOrDigit() || next.isLetterOrDigit())) {
+                    sb.append(' ')
+                }
+            }
+            sb.append(t)
+        }
+        return sb.toString().trim()
+    }
+}

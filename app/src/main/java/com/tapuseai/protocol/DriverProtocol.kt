@@ -99,15 +99,31 @@ data class AgentAction(
     val adjacent: Boolean? = null,
     @SerialName("window_id") val windowId: Int? = null,
     val ms: Long? = null,
-    val message: String? = null
+    val message: String? = null,
+    @SerialName("any_text") val anyText: List<String>? = null,
+    @SerialName("wait_change") val waitChange: Boolean = false,
+    @SerialName("poll_ms") val pollMs: Long? = null
 )
 
 @Serializable
 data class AgentDecision(
     val thought: String = "",
     @SerialName("scratchpad_append") val scratchpadAppend: String? = null,
-    val action: AgentAction
-)
+    val action: AgentAction = AgentAction(type = "wait", ms = 1000),
+    val actions: List<AgentAction>? = null
+) {
+    /**
+     * Resolves an optional multi-action batch (up to [MAX_BATCH_ACTIONS]) or falls back to single [action].
+     */
+    fun resolvedActions(): List<AgentAction> {
+        val batch = actions?.filter { it.type.isNotBlank() }.orEmpty()
+        return if (batch.isNotEmpty()) batch.take(MAX_BATCH_ACTIONS) else listOf(action)
+    }
+
+    companion object {
+        const val MAX_BATCH_ACTIONS = 5
+    }
+}
 
 @Serializable
 data class ActionResult(

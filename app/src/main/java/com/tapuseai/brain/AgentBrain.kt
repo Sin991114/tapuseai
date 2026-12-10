@@ -16,6 +16,13 @@ interface DeviceDriver {
         observation: ScreenObservation,
         preferAdjacentSplit: Boolean
     ): ActionResult
+
+    suspend fun execute(
+        action: AgentAction,
+        observation: ScreenObservation,
+        preferAdjacentSplit: Boolean,
+        onProgress: (String) -> Unit
+    ): ActionResult = execute(action, observation, preferAdjacentSplit)
 }
 
 interface AgentBrain {

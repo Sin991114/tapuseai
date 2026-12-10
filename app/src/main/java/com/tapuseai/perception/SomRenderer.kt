@@ -220,4 +220,137 @@ object SomRenderer {
         working.recycle()
         return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
     }
+
+    /**
+     * Hybrid Game Mode overlay: draws BOTH subtle 0..1000 cyan ruler gridlines (for icon-only
+     * buttons with no text) AND compact numbered OCR Set-of-Mark badges (for text buttons),
+     * scaled to a token-efficient 910x512 (max 2 vision tiles) JPEG.
+     */
+    fun renderGameHybridJpegBase64(
+        sourceBitmap: Bitmap,
+        ocrElements: List<UiElement>,
+        maxLongEdge: Int = GameModeUtils.GAME_LLM_MAX_LONG_EDGE,
+        jpegQuality: Int = GameModeUtils.GAME_LLM_JPEG_QUALITY,
+        coordWidthPx: Int = sourceBitmap.width,
+        coordHeightPx: Int = sourceBitmap.height
+    ): String {
+        if (ocrElements.isEmpty()) {
+            return renderWithCoordinateGrid(
+                sourceBitmap = sourceBitmap,
+                maxLongEdge = maxLongEdge,
+                jpegQuality = jpegQuality
+            )
+        }
+
+        val origW = sourceBitmap.width.coerceAtLeast(1)
+        val origH = sourceBitmap.height.coerceAtLeast(1)
+        val scale = min(1f, maxLongEdge.toFloat() / maxOf(origW, origH).toFloat())
+        val outW = (origW * scale).toInt().coerceAtLeast(1)
+        val outH = (origH * scale).toInt().coerceAtLeast(1)
+        val scaleX = outW.toFloat() / coordWidthPx.coerceAtLeast(1).toFloat()
+        val scaleY = outH.toFloat() / coordHeightPx.coerceAtLeast(1).toFloat()
+
+        val softwareCopy = if (sourceBitmap.config == Bitmap.Config.HARDWARE) {
+            sourceBitmap.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            sourceBitmap
+        }
+        val scaled = if (outW == origW && outH == origH) {
+            softwareCopy.copy(Bitmap.Config.ARGB_8888, true)
+        } else {
+            Bitmap.createScaledBitmap(softwareCopy, outW, outH, true)
+        }
+        val working = if (scaled.isMutable) {
+            scaled
+        } else {
+            scaled.copy(Bitmap.Config.ARGB_8888, true).also {
+                if (scaled !== softwareCopy) scaled.recycle()
+            }
+        }
+        if (softwareCopy !== sourceBitmap && softwareCopy !== working) {
+            softwareCopy.recycle()
+        }
+
+        val canvas = Canvas(working)
+
+        // 1. Subtle coordinate ruler grid (lighter alpha so OCR tags remain clean)
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.argb(46, 34, 211, 238)
+            strokeWidth = 1.0f
+        }
+        val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(165, 8, 13, 24)
+        }
+        val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(103, 232, 249)
+            textSize = 11f
+            isFakeBoldText = true
+            textAlign = Paint.Align.CENTER
+        }
+        for (n in 100..900 step 100) {
+            val x = outW * (n / 1000f)
+            val y = outH * (n / 1000f)
+            canvas.drawLine(x, 0f, x, outH.toFloat(), linePaint)
+            canvas.drawLine(0f, y, outW.toFloat(), y, linePaint)
+
+            val label = n.toString()
+            val badgeW = badgeTextPaint.measureText(label) + 6f
+            val badgeH = 14f
+            val topLeft = (x - badgeW / 2f).coerceIn(2f, (outW - badgeW - 2f).coerceAtLeast(2f))
+            canvas.drawRoundRect(RectF(topLeft, 1f, topLeft + badgeW, 1f + badgeH), 3f, 3f, badgeBgPaint)
+            canvas.drawText(label, topLeft + badgeW / 2f, 1f + badgeH - 3f, badgeTextPaint)
+
+            val leftTop = (y - badgeH / 2f).coerceIn(18f, (outH - badgeH - 2f).coerceAtLeast(18f))
+            canvas.drawRoundRect(RectF(1f, leftTop, 1f + badgeW, leftTop + badgeH), 3f, 3f, badgeBgPaint)
+            canvas.drawText(label, 1f + badgeW / 2f, leftTop + badgeH - 3f, badgeTextPaint)
+        }
+
+        // 2. Compact numbered OCR SoM boxes (emerald border + small high-contrast ID pill)
+        val ocrBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.argb(215, 16, 185, 129)
+            strokeWidth = 1.8f
+        }
+        val ocrTagBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(225, 5, 150, 105)
+        }
+        val ocrTagTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 13f
+            isFakeBoldText = true
+        }
+
+        for (el in ocrElements) {
+            val left = el.boundsPx.left * scaleX
+            val top = el.boundsPx.top * scaleY
+            val right = el.boundsPx.right * scaleX
+            val bottom = el.boundsPx.bottom * scaleY
+
+            canvas.drawRect(left, top, right, bottom, ocrBoxPaint)
+
+            val label = el.id.toString()
+            val textW = ocrTagTextPaint.measureText(label)
+            val padX = 4f
+            val tagH = 16f
+            val tagW = textW + padX * 2
+            val tagLeft = left.coerceIn(0f, (outW - tagW).coerceAtLeast(0f))
+            val tagTop = (top - tagH).coerceAtLeast(0f)
+
+            canvas.drawRoundRect(
+                RectF(tagLeft, tagTop, tagLeft + tagW, tagTop + tagH),
+                3f,
+                3f,
+                ocrTagBgPaint
+            )
+            canvas.drawText(label, tagLeft + padX, tagTop + tagH - 3.5f, ocrTagTextPaint)
+        }
+
+        val baos = ByteArrayOutputStream()
+        working.compress(Bitmap.CompressFormat.JPEG, jpegQuality, baos)
+        working.recycle()
+        return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+    }
 }
