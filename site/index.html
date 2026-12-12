@@ -4,9 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>TapUseAI — Invisible Computer Use for Android</title>
-  <meta name="description" content="Open-source Computer Use agent for Android 11+. Runs natively over 4G/5G with zero USB, zero ADB, and zero root inside a hidden Shizuku VirtualDisplay." />
+  <meta name="description" content="Open-source Computer Use agent for Android 11–16. Runs untethered over 4G/5G and even with the screen locked inside a hidden Shizuku VirtualDisplay, with offline ML Kit OCR and 0-token battle/loading polling." />
   <meta property="og:title" content="TapUseAI — Invisible Computer Use for Android" />
-  <meta property="og:description" content="Zero USB, zero ADB, zero root. Runs autonomous Android agents inside a hidden VirtualDisplay so your screen stays 100% yours." />
+  <meta property="og:description" content="Zero USB, zero ADB, zero root. Runs autonomous Android agents inside a hidden VirtualDisplay — with lock-screen execution, offline Chinese+English OCR, and 0-token smart waits." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://tapuseai.com" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
@@ -33,9 +33,10 @@
       </a>
 
       <nav class="nav" aria-label="Primary">
-        <a href="#stealth">Stealth Display</a>
+        <a href="#stealth">Architecture</a>
         <a href="#internals">Code Internals</a>
         <a href="#compare">Compare</a>
+        <a href="#roadmap">Roadmap</a>
         <a href="#install">Quick Start</a>
         <a href="https://github.com/Sin991114/tapuseai/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener">Docs</a>
       </nav>
@@ -49,7 +50,7 @@
           <span class="pill-count" id="nav-stars">MIT</span>
         </a>
         <a class="btn-solid btn-sm" href="https://github.com/Sin991114/tapuseai/releases/latest" target="_blank" rel="noopener">
-          Download v0.6.0
+          Download v0.8.0
         </a>
       </div>
     </div>
@@ -59,9 +60,9 @@
     <!-- Asymmetric Hardware Hero -->
     <section class="hero container">
       <div class="hero-left">
-        <a class="release-tag" href="https://github.com/Sin991114/tapuseai/releases/tag/v0.6.0" target="_blank" rel="noopener">
+        <a class="release-tag" href="https://github.com/Sin991114/tapuseai/releases/tag/v0.8.0" target="_blank" rel="noopener">
           <span class="live-dot"></span>
-          <span>v0.6.0 · Open-Source Android Computer Use</span>
+          <span>v0.8.0 · Offline OCR · 0-Token Wait · Lock-Screen Stealth</span>
           <span class="arrow">→</span>
         </a>
 
@@ -71,13 +72,13 @@
         </h1>
 
         <p class="lead">
-          Native Kotlin agent that runs untethered over 4G/5G with zero USB, zero ADB, and zero root. TapUseAI spawns an isolated hidden <code>VirtualDisplay</code> via Shizuku so agents operate apps in the background while your screen stays completely yours.
+          Native Kotlin agent that runs untethered over 4G/5G — even with your screen locked — with zero USB, zero ADB, and zero root. TapUseAI spawns an isolated hidden <code>VirtualDisplay</code> via Shizuku, pairs offline ML Kit OCR with 0-token local polling, and keeps your physical display 100% yours.
         </p>
 
         <div class="hero-actions">
-          <a class="btn-solid btn-md" href="https://github.com/Sin991114/tapuseai/releases/latest" target="_blank" rel="noopener">
+          <a class="btn-solid btn-md" href="https://github.com/Sin991114/tapuseai/releases/download/v0.8.0/TapUseAI-v0.8.0.apk" target="_blank" rel="noopener">
             Download APK
-            <span class="btn-sub">v0.6.0</span>
+            <span class="btn-sub">v0.8.0</span>
           </a>
           <a class="btn-outline btn-md" href="https://github.com/Sin991114/tapuseai" target="_blank" rel="noopener">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -92,11 +93,11 @@
         <div class="spec-row">
           <span>Android 11–16</span>
           <span class="sep">/</span>
-          <span>Gemini · Claude · OpenRouter</span>
+          <span>Gemini · xAI Grok · Claude · OpenRouter</span>
+          <span class="sep">/</span>
+          <span>ML Kit ZH+EN OCR</span>
           <span class="sep">/</span>
           <span>Keystore AES-256</span>
-          <span class="sep">/</span>
-          <span>MIT License</span>
         </div>
       </div>
 
@@ -104,9 +105,10 @@
       <div class="hero-right">
         <div class="stage-controls">
           <div class="seg-control" role="tablist" aria-label="Agent mode">
-            <button class="seg-btn active" role="tab" aria-selected="true" data-mode="som">Set-of-Mark</button>
-            <button class="seg-btn" role="tab" aria-selected="false" data-mode="grid">0..1000 Grid</button>
-            <button class="seg-btn" role="tab" aria-selected="false" data-mode="resume">Parked Resume</button>
+            <button class="seg-btn active" role="tab" aria-selected="true" data-mode="ocr">OCR + 0-Tok</button>
+            <button class="seg-btn" role="tab" aria-selected="false" data-mode="som">Set-of-Mark</button>
+            <button class="seg-btn" role="tab" aria-selected="false" data-mode="lock">Lock-Screen</button>
+            <button class="seg-btn" role="tab" aria-selected="false" data-mode="resume">Parked</button>
           </div>
           <button class="xray-toggle" id="xray-toggle" type="button" aria-pressed="true">
             <span class="live-dot"></span>
@@ -118,11 +120,11 @@
           <!-- Back Layer: User's Physical Display #0 -->
           <div class="device-shell front-shell">
             <div class="shell-bar">
-              <span class="mono-xs">19:42</span>
-              <span class="shell-tag">DISPLAY #0 · PHYSICAL</span>
-              <span class="mono-xs">5G · 94%</span>
+              <span class="mono-xs">21:18</span>
+              <span class="shell-tag" id="phys-tag">DISPLAY #0 · PHYSICAL</span>
+              <span class="mono-xs">5G · 88%</span>
             </div>
-            <div class="shell-content physical-screen">
+            <div class="shell-content physical-screen" id="physical-screen">
               <div class="pill-banner">
                 <span class="live-dot"></span>
                 <span>TapUseAI running on hidden Display #14</span>
@@ -130,12 +132,12 @@
               </div>
               <div class="reader-article">
                 <span class="reader-kicker">YOUR FOREGROUND APP</span>
-                <div class="reader-title">Read, reply, or lock your phone undisturbed.</div>
-                <p class="reader-p">Display #14 runs in its own isolated DisplayGroup with <code>imePolicy = HIDE</code>. Background taps, scrolls, and text input never steal focus or pop a keyboard onto your screen.</p>
+                <div class="reader-title">Read, chat, or lock your phone undisturbed.</div>
+                <p class="reader-p">Display #14 runs in a private <code>OWN_DISPLAY_GROUP</code> with <code>imePolicy = HIDE</code> and targeted display wake. Background taps, Auto-Battles, and Keep writes never hijack focus or wake your screen.</p>
                 <div class="reader-meta">
                   <span>Zero focus hijack</span>
                   <span>Zero IME leak</span>
-                  <span>Zero task spill</span>
+                  <span>Runs locked</span>
                 </div>
               </div>
             </div>
@@ -144,16 +146,16 @@
           <!-- Front / Active Layer: Hidden VirtualDisplay #14 -->
           <div class="device-shell stealth-shell" id="stealth-shell">
             <div class="shell-bar">
-              <span class="mono-xs emerald-text" id="vd-title">VIRTUAL DISPLAY #14</span>
-              <span class="mono-xs muted" id="vd-meta">1080×2160 · imePolicy=2</span>
+              <span class="mono-xs emerald-text" id="vd-title">VIRTUAL DISPLAY #14 · OCR HYBRID</span>
+              <span class="mono-xs muted" id="vd-meta">1600×900 · 910×512 (2 tiles)</span>
             </div>
             <div class="stealth-viewport" id="stealth-viewport">
               <!-- Rendered cleanly by app.js -->
             </div>
             <div class="telemetry-bar">
-              <span class="tel-pill" id="tel-step">STEP 04</span>
-              <span class="tel-cmd" id="tel-cmd">scroll(down) + scratchpad_append(1)</span>
-              <span class="tel-lat" id="tel-lat">6ms</span>
+              <span class="tel-pill" id="tel-step">0-TOK WAIT</span>
+              <span class="tel-cmd" id="tel-cmd">wait_until(["再来一次","Exit"]) -> matched in 42s</span>
+              <span class="tel-lat" id="tel-lat">~35ms OCR</span>
             </div>
           </div>
         </div>
@@ -165,23 +167,23 @@
       <div class="container metrics-grid">
         <div class="metric-cell">
           <div class="metric-num">0</div>
-          <div class="metric-name">USB cables or root needed</div>
-          <div class="metric-desc">Runs untethered over mobile 4G/5G</div>
+          <div class="metric-name">USB cables, ADB, or root</div>
+          <div class="metric-desc">Untethered over 4G/5G · works locked</div>
         </div>
         <div class="metric-cell">
-          <div class="metric-num">&lt;10<span class="unit">ms</span></div>
-          <div class="metric-name">Direct touch injection</div>
-          <div class="metric-desc">Display-scoped <code>IInputManager</code> IPC</div>
+          <div class="metric-num">~35<span class="unit">ms</span></div>
+          <div class="metric-name">On-device offline OCR</div>
+          <div class="metric-desc">Bundled ML Kit ZH+EN · 0 LLM tokens</div>
         </div>
         <div class="metric-cell">
-          <div class="metric-num">0.0<span class="unit">%</span></div>
-          <div class="metric-name">Idle Shizuku CPU load</div>
-          <div class="metric-desc">320ms throttled <code>ImageReader</code> drain</div>
+          <div class="metric-num">-61<span class="unit">%</span></div>
+          <div class="metric-name">Game vision image tokens</div>
+          <div class="metric-desc"><code>910×512</code> 2-tile + 5-step batching</div>
         </div>
         <div class="metric-cell">
-          <div class="metric-num">5<span class="unit">min</span></div>
-          <div class="metric-name">Parked display keep-alive</div>
-          <div class="metric-desc">Follow-ups resume on the exact frame</div>
+          <div class="metric-num">0<span class="unit">tok</span></div>
+          <div class="metric-name">Auto-Battle &amp; loading waits</div>
+          <div class="metric-desc">Local <code>wait_until</code> OCR + frame diff</div>
         </div>
       </div>
     </section>
@@ -197,32 +199,34 @@
         <!-- Pillar 1 -->
         <div class="pillar-row">
           <div class="pillar-text">
-            <span class="pillar-index">01 / ISOLATION</span>
-            <h3>Stealth VirtualDisplay without root</h3>
+            <span class="pillar-index">01 / ISOLATION &amp; LOCK-SCREEN POWER</span>
+            <h3>Hidden VirtualDisplay that keeps rendering while locked</h3>
             <p>
-              A Shizuku <code>uid=2000</code> UserService over AIDL creates a trusted hidden display wrapped in <code>com.android.shell</code> context to satisfy Android 13–16 ownership checks. Soft keyboard leaks are silenced at the WindowManager layer via <code>setDisplayImePolicy(id, HIDE)</code>, and <code>DESTROY_CONTENT_ON_REMOVAL</code> guarantees zero app spillover when closing.
+              A Shizuku <code>uid=2000</code> UserService over AIDL creates a private trusted display wrapped in <code>com.android.shell</code> context to satisfy Android 13–16 ownership checks. By omitting <code>FLAG_PUBLIC</code> and requesting <code>OWN_DISPLAY_GROUP</code> + <code>ALWAYS_UNLOCKED</code>, Display #14 gets its own power group independent of Display #0.
             </p>
             <ul class="clean-list">
-              <li>Independent <code>OWN_DISPLAY_GROUP</code> + <code>ALWAYS_UNLOCKED</code> flags</li>
-              <li><code>getWindowsOnAllDisplays()</code> strictly scoped to virtual <code>displayId</code></li>
-              <li>60fps-safe <code>ImageReader</code> drain prevents SurfaceFlinger stalls &amp; GC churn</li>
+              <li><code>DisplayPowerKeeper</code> pulses display-only <code>IPowerManager.userActivity(displayId)</code> every 12s (never wakes Display #0)</li>
+              <li><code>PARTIAL_WAKE_LOCK</code> keeps CPU &amp; 5G sockets alive during locked runs</li>
+              <li><code>setDisplayImePolicy(id, HIDE)</code> + <code>DESTROY_CONTENT_ON_REMOVAL</code> prevent keyboard &amp; task leaks</li>
             </ul>
           </div>
           <div class="pillar-visual">
             <div class="schematic">
               <div class="sch-node">
-                <div class="sch-head"><span>Display #0</span><span class="mono-xs muted">Physical User</span></div>
-                <div class="sch-body">Foreground apps untouched · IME locked to user</div>
+                <div class="sch-head"><span>Display #0</span><span class="mono-xs muted">Physical · Group #0 (Locked or Busy)</span></div>
+                <div class="sch-body">Foreground apps untouched · stays OFF while locked · zero IME hijack</div>
               </div>
               <div class="sch-divider">
-                <span>DisplayManager / WindowManager Isolation Boundary</span>
+                <span>DisplayGroup &amp; WindowManager Isolation Boundary</span>
               </div>
               <div class="sch-node active">
-                <div class="sch-head"><span class="emerald-text">Display #14</span><span class="mono-xs">uid=2000 AIDL</span></div>
+                <div class="sch-head"><span class="emerald-text">Display #14</span><span class="mono-xs">uid=2000 AIDL · Group &gt; 0</span></div>
                 <div class="sch-tags">
                   <code>TRUSTED</code>
                   <code>OWN_DISPLAY_GROUP</code>
+                  <code>ALWAYS_UNLOCKED</code>
                   <code>IME_POLICY_HIDE</code>
+                  <code>POWER_KEEPER</code>
                   <code>DESTROY_ON_REMOVAL</code>
                 </div>
               </div>
@@ -233,28 +237,31 @@
         <!-- Pillar 2 -->
         <div class="pillar-row reverse">
           <div class="pillar-text">
-            <span class="pillar-index">02 / PERCEPTION</span>
-            <h3>Hybrid Set-of-Mark + 0..1000 Pure-Vision Grid</h3>
+            <span class="pillar-index">02 / FAST LOW-TOKEN PERCEPTION (v0.8.0)</span>
+            <h3>Offline ML Kit OCR + 0-Token Smart Wait + Batching</h3>
             <p>
-              For native Android apps, TapUseAI prunes Accessibility trees, strips its own window, propagates <code>[AD]</code>/Sponsored badges down subtrees, and draws numbered Set-of-Mark boxes on compact 5G-ready JPEGs.
+              Native Android apps use pruned Accessibility Set-of-Mark with automatic <code>[AD]</code> filtering. When a 3D Unity or canvas game exposes zero Accessibility nodes, TapUseAI runs <strong>bundled offline ML Kit Chinese + Latin OCR</strong> on the sharp <code>1280×720</code> frame (~35ms, 0 tokens), turning game menus back into exact green numbered <code>[id]</code> buttons alongside a faint cyan <code>0..1000</code> grid for icon-only controls.
             </p>
-            <p>
-              When a 3D Unity, Vulkan, or canvas app exposes zero Accessibility nodes, it automatically switches the hidden display to <code>1600×900</code> landscape and renders a razor-sharp <code>0..1000</code> cyan ruler grid for pinpoint <code>tap_xy</code> execution.
-            </p>
+            <ul class="clean-list">
+              <li><strong>2-Tile Vision Scaling:</strong> Annotated frames compress to <code>910×512</code> (2×1 tiles vs 6 tiles = <strong>-61% vision tokens</strong>) with a lean Game System Prompt</li>
+              <li><strong><code>wait_until</code> (0 tokens):</strong> Polls Auto-Battle &amp; loading locally up to 3 min via OCR text match + <code>32×18</code> luminance diff, waking within seconds</li>
+              <li><strong><code>actions</code> Batching:</strong> Executes up to 5 deterministic clicks/waits in one LLM turn and halts safely on failure</li>
+            </ul>
           </div>
           <div class="pillar-visual">
             <div class="dual-mini">
               <div class="mini-panel">
-                <div class="mini-label">NATIVE APPS · SOM</div>
-                <div class="mini-som-box"><span>[01]</span> Top headline · TAP</div>
-                <div class="mini-som-box muted-box"><span>[AD]</span> Sponsored · SKIPPED</div>
-                <div class="mini-som-box ok-box"><span>[03]</span> Keep note · SET_TEXT</div>
+                <div class="mini-label">OFFLINE OCR · 35ms · 0 TOK</div>
+                <div class="mini-som-box ok-box"><span>[01]</span> 一键领取 · TAP_EL</div>
+                <div class="mini-som-box ok-box"><span>[02]</span> 再次派遣 · TAP_EL</div>
+                <div class="mini-som-box"><span>[03]</span> 再来一次 · WAIT_HIT</div>
               </div>
               <div class="mini-panel">
-                <div class="mini-label">3D CANVAS · 0..1000 GRID</div>
+                <div class="mini-label">0-TOKEN AUTO-BATTLE POLL</div>
                 <div class="mini-grid-box">
-                  <div class="mini-crosshair"></div>
-                  <span class="mini-coord">tap_xy(880, 840)</span>
+                  <div class="mini-ocr-tag" style="top:18%;left:14%">[01] 2x</div>
+                  <div class="mini-ocr-tag" style="bottom:24%;right:12%">[04] 再来一次</div>
+                  <span class="mini-coord">910×512 · 2 tiles · 0 tok wait</span>
                 </div>
               </div>
             </div>
@@ -264,13 +271,13 @@
         <!-- Pillar 3 -->
         <div class="pillar-row">
           <div class="pillar-text">
-            <span class="pillar-index">03 / RUNTIME</span>
-            <h3>Multi-turn sessions &amp; Phase 2 fleet protocol</h3>
+            <span class="pillar-index">03 / RUNTIME &amp; BYOK MODELS</span>
+            <h3>Parked multi-turn sessions &amp; 4 direct vision providers</h3>
             <p>
-              Agents don't reset when a turn ends. Every session persists its turns, Working Memory (<code>scratchpad</code>), and step trace in atomic JSON while keeping the hidden VirtualDisplay parked warm for 5 minutes — so follow-up instructions pick up on the exact live frame.
+              Sessions persist their conversation turns, Working Memory (<code>scratchpad</code>), and step trace in atomic JSON while parking Display #14 warm for 5 minutes — follow-up instructions resume on the exact live frame with zero cold restart.
             </p>
             <p>
-              Because <code>AgentBrain</code> is cleanly decoupled from <code>DeviceDriver</code>, the exact same Kotlin driver supports both Phase 1 on-device BYOK loops and Phase 2 outbound WebSocket multi-phone orchestration (<code>RemoteMacBrain</code>).
+              Bring your own API key for <strong>Google Gemini</strong>, <strong>xAI Grok</strong> (<code>grok-4-fast</code>, <code>grok-4</code>), <strong>Anthropic Claude</strong>, or <strong>OpenRouter</strong> — stored locally with Android Keystore AES-256. Clean <code>DeviceDriver</code> ↔ <code>AgentBrain</code> separation also powers Phase 2 outbound WebSocket multi-phone orchestration (<code>RemoteMacBrain</code>).
             </p>
           </div>
           <div class="pillar-visual">
@@ -278,8 +285,8 @@
               <div class="flow-step">
                 <span class="flow-dot"></span>
                 <div>
-                  <strong>Turn 1 · Observe → Scratchpad → Act</strong>
-                  <span>Accumulates clean facts across scrolls &amp; apps</span>
+                  <strong>Direct BYOK · Gemini · xAI Grok · Claude · OpenRouter</strong>
+                  <span>Encrypted in Android Keystore · zero proxy server</span>
                 </div>
               </div>
               <div class="flow-line"></div>
@@ -287,14 +294,14 @@
                 <span class="flow-dot emerald"></span>
                 <div>
                   <strong>Display #14 Parked Warm (5m TTL)</strong>
-                  <span>Target app stays resident · zero cold restart</span>
+                  <span>Target app or game stays resident · 1-tap Continue or Close</span>
                 </div>
               </div>
               <div class="flow-line"></div>
               <div class="flow-step">
                 <span class="flow-dot"></span>
                 <div>
-                  <strong>Turn 2 · Follow-Up / Redirect</strong>
+                  <strong>Turn 2 Follow-Up &amp; Phase 2 Fleet Bridge</strong>
                   <span>Inherits turns, scratchpad &amp; live frame immediately</span>
                 </div>
               </div>
@@ -309,7 +316,7 @@
       <div class="section-header">
         <span class="kicker">SOURCE INTERNALS</span>
         <h2>Read the real Kotlin underneath.</h2>
-        <p class="section-sub">Inspect the actual system boundaries implemented in <code>Sin991114/tapuseai</code>.</p>
+        <p class="section-sub">Inspect the actual system boundaries implemented in <code>Sin991114/tapuseai</code> (v0.8.0).</p>
       </div>
 
       <div class="ide-frame">
@@ -318,14 +325,17 @@
           <button class="ide-file active" role="tab" aria-selected="true" data-file="vd">
             <span class="file-dot"></span>stealth/VirtualDisplayUserService.kt
           </button>
-          <button class="ide-file" role="tab" aria-selected="false" data-file="som">
-            <span class="file-dot"></span>perception/SomRenderer.kt
+          <button class="ide-file" role="tab" aria-selected="false" data-file="ocr">
+            <span class="file-dot"></span>perception/OnDeviceOcrEngine.kt
+          </button>
+          <button class="ide-file" role="tab" aria-selected="false" data-file="wait">
+            <span class="file-dot"></span>stealth/VirtualDisplayDriver.kt
+          </button>
+          <button class="ide-file" role="tab" aria-selected="false" data-file="grok">
+            <span class="file-dot"></span>llm/GrokProvider.kt
           </button>
           <button class="ide-file" role="tab" aria-selected="false" data-file="runtime">
             <span class="file-dot"></span>brain/AgentRuntime.kt
-          </button>
-          <button class="ide-file" role="tab" aria-selected="false" data-file="protocol">
-            <span class="file-dot"></span>brain/AgentBrain.kt
           </button>
         </div>
         <div class="ide-main">
@@ -344,6 +354,7 @@
       <div class="section-header">
         <span class="kicker">COMPARISON</span>
         <h2>Built to leave the laptop behind.</h2>
+        <p class="section-sub">How TapUseAI compares against ADB-tethered open-source frameworks and cloud phone farms.</p>
       </div>
 
       <div class="table-card">
@@ -351,16 +362,16 @@
           <thead>
             <tr>
               <th>Capability</th>
-              <th class="hl-col">TapUseAI</th>
-              <th>USB / ADB Frameworks</th>
+              <th class="hl-col">TapUseAI (v0.8.0)</th>
+              <th>ADB / PC Agents</th>
               <th>Cloud Emulators</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td>Untethered 4G/5G execution</td>
-              <td class="hl-col">Native on-device</td>
-              <td class="dim">Requires host PC</td>
+              <td class="hl-col">Native Kotlin on-device</td>
+              <td class="dim">Requires host PC / ADB</td>
               <td class="dim">Cloud latency</td>
             </tr>
             <tr>
@@ -370,31 +381,68 @@
               <td class="dim">Remote device only</td>
             </tr>
             <tr>
-              <td>Zero root requirement</td>
-              <td class="hl-col">Shizuku shell UID</td>
-              <td>Zero root</td>
-              <td class="dim">Custom emulator image</td>
+              <td>Lock-screen background runs</td>
+              <td class="hl-col">Private DisplayGroup + WakeLock</td>
+              <td class="dim">Screen must stay unlocked</td>
+              <td class="dim">N/A (headless server)</td>
             </tr>
             <tr>
-              <td>3D / Unity pure-vision canvas</td>
-              <td class="hl-col">1600×900 + 0..1000 grid</td>
-              <td class="dim">Partial</td>
-              <td class="dim">High frame lag</td>
+              <td>3D / Unity game efficiency</td>
+              <td class="hl-col">Offline ML Kit OCR · 910×512 · 0-tok wait</td>
+              <td class="dim">High-res VLM every click</td>
+              <td class="dim">High frame &amp; token cost</td>
             </tr>
             <tr>
-              <td>Multi-turn session resume</td>
-              <td class="hl-col">5-min parked live screen</td>
-              <td class="dim">Stateless runs</td>
+              <td>Multi-step speed &amp; resume</td>
+              <td class="hl-col">5-action batch + 5-min parked live screen</td>
+              <td class="dim">1 action / turn · stateless</td>
               <td class="dim">Manual snapshots</td>
             </tr>
             <tr>
-              <td>Credentials &amp; cost</td>
-              <td class="hl-col">MIT · Local Keystore BYOK</td>
+              <td>Models, privacy &amp; license</td>
+              <td class="hl-col">Gemini · Grok · Claude · OpenRouter · MIT</td>
               <td>Open source</td>
               <td class="dim">Monthly SaaS lock-in</td>
             </tr>
           </tbody>
         </table>
+      </div>
+    </section>
+
+    <!-- Open-Source Roadmap -->
+    <section class="section container" id="roadmap">
+      <div class="section-header">
+        <span class="kicker">OPEN-SOURCE ROADMAP</span>
+        <h2>Shipped in the open. Built with contributors.</h2>
+      </div>
+
+      <div class="roadmap-grid">
+        <div class="roadmap-card shipped">
+          <div class="rm-head">
+            <span class="rm-badge done">SHIPPED · v0.6 – v0.8</span>
+            <span class="mono-xs muted">27 JVM tests passing</span>
+          </div>
+          <h3>Core Stealth &amp; Fast Game Engine</h3>
+          <ul class="clean-list">
+            <li>Shizuku hidden VirtualDisplay + IME suppression + 5-min parked resume</li>
+            <li>Lock-screen background rendering (<code>OWN_DISPLAY_GROUP</code> + <code>DisplayPowerKeeper</code>)</li>
+            <li>Direct Gemini, xAI Grok, Claude &amp; OpenRouter BYOK</li>
+            <li>Bundled offline ML Kit OCR + <code>wait_until</code> 0-token polling + <code>actions</code> batching</li>
+          </ul>
+        </div>
+
+        <div class="roadmap-card next">
+          <div class="rm-head">
+            <span class="rm-badge">NEXT UP · v0.9+</span>
+            <a class="rm-link" href="https://github.com/Sin991114/tapuseai/issues" target="_blank" rel="noopener">Join discussion ↗</a>
+          </div>
+          <h3>System-1 Playbooks &amp; Zero-Drain Wake</h3>
+          <ul class="clean-list">
+            <li><strong>Self-Healing Visual Playbooks:</strong> Run repetitive daily routines locally at 0 tokens; wake the Vision LLM only when unexpected popups or UI changes appear</li>
+            <li><strong>Zero-Battery Voice Triggers:</strong> <code>tapuseai://</code> deep links for Bixby Quick Commands, back-tap gestures, and Android 16 <code>AppFunctions</code></li>
+            <li><strong>Remote Voice / Chat Control:</strong> Send a voice note from watch or laptop to control your locked phone invisibly</li>
+          </ul>
+        </div>
       </div>
     </section>
 
@@ -405,31 +453,28 @@
           <span class="kicker">GET STARTED</span>
           <h2>Running in 3 minutes.</h2>
           <p class="section-sub">
-            Install the prebuilt APK from GitHub Releases, or compile cleanly from source with the bundled Gradle Wrapper.
+            Install the prebuilt APK directly on your phone (zero laptop needed), or compile cleanly from source with the bundled Gradle Wrapper.
           </p>
           <ol class="install-steps">
-            <li><strong>Install APK</strong> on any Android 11+ phone, foldable, or tablet.</li>
-            <li><strong>Add your API key</strong> (Gemini, Claude, or OpenRouter — encrypted via Android Keystore).</li>
-            <li><strong>Authorize Shizuku</strong> for Stealth background displays, and trigger tasks from the Console, Quick Settings Tile, or voice.</li>
+            <li><strong>Install v0.8.0 APK</strong> on any Android 11–16 phone, foldable, or tablet.</li>
+            <li><strong>Add your API key</strong> (Gemini, xAI Grok, Claude, or OpenRouter — encrypted via Android Keystore).</li>
+            <li><strong>Authorize Shizuku</strong> for Stealth &amp; Lock-Screen VirtualDisplay execution (or unlock Android 13+ Restricted Settings for Standard Accessibility mode).</li>
           </ol>
           <div class="install-btns">
-            <a class="btn-solid btn-md" href="https://github.com/Sin991114/tapuseai/releases/latest" target="_blank" rel="noopener">Download v0.6.0 APK</a>
+            <a class="btn-solid btn-md" href="https://github.com/Sin991114/tapuseai/releases/download/v0.8.0/TapUseAI-v0.8.0.apk" target="_blank" rel="noopener">Download v0.8.0 APK</a>
             <a class="btn-outline btn-md" href="https://github.com/Sin991114/tapuseai/fork" target="_blank" rel="noopener">Fork on GitHub</a>
           </div>
         </div>
 
         <div class="terminal-card">
           <div class="terminal-bar">
-            <div class="dots" aria-hidden="true"><span></span><span></span><span></span></div>
-            <span class="mono-xs muted">build &amp; deploy</span>
+            <div class="term-tabs" role="tablist" aria-label="Install method">
+              <button class="term-tab active" role="tab" aria-selected="true" data-term="source">Build from Source</button>
+              <button class="term-tab" role="tab" aria-selected="false" data-term="apk">Direct APK (No PC)</button>
+            </div>
             <button class="copy-pill" id="copy-btn" type="button">Copy</button>
           </div>
-          <pre class="terminal-body"><code id="terminal-code"><span class="t-prompt">$</span> git clone https://github.com/Sin991114/tapuseai.git
-<span class="t-prompt">$</span> cd tapuseai
-<span class="t-prompt">$</span> ./gradlew testDebugUnitTest assembleDebug
-<span class="t-dim"># BUILD SUCCESSFUL · 6 unit test suites passed</span>
-<span class="t-prompt">$</span> adb install -r app/build/outputs/apk/debug/app-debug.apk
-<span class="t-ok">Success</span></code></pre>
+          <pre class="terminal-body"><code id="terminal-code"></code></pre>
         </div>
       </div>
     </section>
