@@ -4,9 +4,12 @@ import com.tapuseai.protocol.PixelRect
 import com.tapuseai.protocol.TextSnippet
 import com.tapuseai.protocol.UiElement
 import com.tapuseai.protocol.WindowSnapshot
+import com.tapuseai.security.OtpRedactor
+import com.tapuseai.security.SensitiveAppPolicy
 
 /**
- * Pure-Kotlin node pruning, ad tagging, self-window exclusion, and compact LLM formatting.
+ * Pure-Kotlin node pruning, ad tagging, self-window & sensitive-app exclusion,
+ * OTP/password redaction, and compact LLM formatting.
  */
 object UiNodeFilter {
 
@@ -18,6 +21,12 @@ object UiNodeFilter {
         "com.google.android.inputmethod.latin",       // Gboard IME window
         "com.samsung.android.honeyboard"              // Samsung Keyboard window
     )
+
+    /**
+     * Hardcoded banking, brokerage, government ID, wallet, and password manager packages
+     * strictly excluded at code level (cannot be bypassed by prompts).
+     */
+    val SENSITIVE_BLOCKED_PACKAGES: Set<String> = SensitiveAppPolicy.SENSITIVE_BLOCKED_PACKAGES
 
     private val AD_EXACT_TOKENS = setOf(
         "ad", "ads", "sponsored", "promoted", "advertisement",
@@ -41,7 +50,8 @@ object UiNodeFilter {
         val scrollable: Boolean,
         val visibleToUser: Boolean,
         val boundsPx: PixelRect,
-        val ancestorMarkedAd: Boolean = false
+        val ancestorMarkedAd: Boolean = false,
+        val isPassword: Boolean = false
     )
 
     data class FilteredScreen(
@@ -49,9 +59,17 @@ object UiNodeFilter {
         val textSnippets: List<TextSnippet>
     )
 
+    fun isSensitiveBlockedPackage(packageName: String?): Boolean {
+        return SensitiveAppPolicy.isSensitivePackage(packageName)
+    }
+
+    fun isSensitiveBlockedQuery(query: String?): Boolean {
+        return SensitiveAppPolicy.isSensitiveQuery(query)
+    }
+
     fun isExcludedPackage(packageName: String?): Boolean {
         if (packageName.isNullOrBlank()) return true
-        return packageName in EXCLUDED_PACKAGES
+        return packageName in EXCLUDED_PACKAGES || SensitiveAppPolicy.isSensitivePackage(packageName)
     }
 
     fun containsAdMarker(text: String, contentDesc: String, resourceId: String = ""): Boolean {
@@ -95,7 +113,12 @@ object UiNodeFilter {
             if (clipped.isEmpty) continue
 
             val isAd = node.ancestorMarkedAd || containsAdMarker(node.text, node.contentDesc, node.resourceId)
-            val cleanText = sanitizeText(node.text)
+            val rawText = when {
+                node.isPassword && node.text.isNotEmpty() -> OtpRedactor.REDACTED_PASSWORD
+                isContextualOtpNode(node) -> OtpRedactor.REDACTED_OTP
+                else -> node.text
+            }
+            val cleanText = sanitizeText(rawText)
             val cleanDesc = sanitizeText(node.contentDesc)
             val cleanHint = sanitizeText(node.hintText)
             val normBounds = CoordinateMapper.toNormRect(clipped, screenWidth, screenHeight)
@@ -203,7 +226,39 @@ object UiNodeFilter {
                 sb.appendLine("  - win=${s.windowId} ${adPrefix}${s.text}")
             }
         }
-        return sb.toString()
+        return OtpRedactor.redactText(sb.toString())
+    }
+
+    /**
+     * Collects display-space bounding boxes of visible password fields and OTP-bearing nodes
+     * (including EditTexts whose hint/contentDesc marks an OTP field and whose text holds the digits)
+     * so [SomRenderer] blacks out those pixels before JPEG encoding.
+     */
+    fun extractRedactionRects(rawNodes: List<RawNode>): List<PixelRect> {
+        val rects = mutableListOf<PixelRect>()
+        for (node in rawNodes) {
+            if (!node.visibleToUser || node.boundsPx.isEmpty) continue
+            if (node.isPassword ||
+                OtpRedactor.containsOtp(node.text) ||
+                OtpRedactor.containsOtp(node.contentDesc) ||
+                isContextualOtpNode(node)
+            ) {
+                rects.add(node.boundsPx)
+            }
+        }
+        return rects
+    }
+
+    private fun isContextualOtpNode(node: RawNode): Boolean {
+        val t = node.text.trim()
+        if (t.isEmpty()) return false
+        if (node.hintText.isNotBlank() && OtpRedactor.containsOtp("${node.hintText.trim()}\n$t")) {
+            return true
+        }
+        if (node.contentDesc.isNotBlank() && OtpRedactor.containsOtp("${node.contentDesc.trim()}\n$t")) {
+            return true
+        }
+        return false
     }
 
     private fun clipToScreen(r: PixelRect, w: Int, h: Int): PixelRect {
@@ -219,7 +274,7 @@ object UiNodeFilter {
     }
 
     private fun sanitizeText(raw: String): String {
-        val collapsed = raw.replace(Regex("\\s+"), " ").trim()
+        val collapsed = OtpRedactor.redactText(raw.replace(Regex("\\s+"), " ").trim())
         return if (collapsed.length > 220) collapsed.take(217) + "..." else collapsed
     }
 

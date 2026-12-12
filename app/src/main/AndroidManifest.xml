@@ -37,14 +37,13 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
-        <!-- Translucent Quick Ask bar triggered by Quick Settings Tile, App Shortcut, or Share menu -->
+        <!-- Translucent Quick Ask bar triggered by Quick Settings Tile, App Shortcut, Share menu, or tapuseai:// Deep Links -->
         <activity
             android:name=".QuickAskActivity"
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
             android:excludeFromRecents="true"
             android:exported="true"
             android:icon="@drawable/ic_launcher"
-            android:label="@string/app_name"
             android:launchMode="singleTop"
             android:taskAffinity="com.tapuseai.quickask"
             android:theme="@style/Theme.TapUseAI.Translucent"
@@ -53,6 +52,15 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="tapuseai" />
+                <data android:host="voice" />
+                <data android:host="run" />
+                <data android:host="ask" />
             </intent-filter>
         </activity>
 
@@ -91,6 +99,29 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs user-initiated AI phone automation tasks and provides an instant stop control in the notification bar." />
         </service>
+
+        <service
+            android:name=".telegram.TelegramGatewayService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Maintains user-authorized Telegram Bot HTTPS long-polling to dispatch voice and text automation tasks while the screen is locked." />
+        </service>
+
+        <service
+            android:name=".notification.NotificationTriageService"
+            android:exported="true"
+            android:label="@string/notification_triage_service_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".notification.TriageReplyActionReceiver"
+            android:exported="false" />
 
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

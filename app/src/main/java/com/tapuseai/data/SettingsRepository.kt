@@ -39,7 +39,16 @@ data class AgentSettings(
     val preferSplitScreen: Boolean = true,
     val sendScreenshot: Boolean = true,
     val keepAwakeWhileLocked: Boolean = true,
-    val remoteMacBrainUrl: String = "" // Phase 2: wss://...
+    val remoteMacBrainUrl: String = "", // Phase 2: wss://...
+    // P0.3: Telegram Remote Gateway (Bot Token encrypted via Android Keystore)
+    val telegramEnabled: Boolean = false,
+    val telegramBotToken: String = "",
+    val telegramAllowedChatIds: String = "",
+    // P0.4: L0 Zero-UI Message Triage (NotificationListenerService + RemoteInput)
+    val notificationTriageEnabled: Boolean = false,
+    val triageWhatsApp: Boolean = true,
+    val triageSlack: Boolean = true,
+    val triageGmail: Boolean = true
 ) {
     fun activeApiKey(): String = when (provider) {
         ProviderType.GEMINI -> geminiApiKey
@@ -87,7 +96,7 @@ data class AgentSettings(
 
 class SettingsRepository(context: Context) {
 
-    private val prefs: SharedPreferences = createSecurePrefs(context.applicationContext)
+    private val prefs: SharedPreferences = getOrCreateSecurePrefs(context.applicationContext)
 
     fun load(): AgentSettings {
         val providerName = prefs.getString(KEY_PROVIDER, ProviderType.GEMINI.name) ?: ProviderType.GEMINI.name
@@ -118,7 +127,14 @@ class SettingsRepository(context: Context) {
             preferSplitScreen = prefs.getBoolean(KEY_PREFER_SPLIT, true),
             sendScreenshot = prefs.getBoolean(KEY_SEND_SCREENSHOT, true),
             keepAwakeWhileLocked = prefs.getBoolean(KEY_KEEP_AWAKE_LOCKED, true),
-            remoteMacBrainUrl = prefs.getString(KEY_REMOTE_URL, "") ?: ""
+            remoteMacBrainUrl = prefs.getString(KEY_REMOTE_URL, "") ?: "",
+            telegramEnabled = prefs.getBoolean(KEY_TELEGRAM_ENABLED, false),
+            telegramBotToken = prefs.getString(KEY_TELEGRAM_BOT_TOKEN, "") ?: "",
+            telegramAllowedChatIds = prefs.getString(KEY_TELEGRAM_ALLOWED_CHATS, "") ?: "",
+            notificationTriageEnabled = prefs.getBoolean(KEY_TRIAGE_ENABLED, false),
+            triageWhatsApp = prefs.getBoolean(KEY_TRIAGE_WHATSAPP, true),
+            triageSlack = prefs.getBoolean(KEY_TRIAGE_SLACK, true),
+            triageGmail = prefs.getBoolean(KEY_TRIAGE_GMAIL, true)
         )
     }
 
@@ -140,27 +156,43 @@ class SettingsRepository(context: Context) {
             .putBoolean(KEY_SEND_SCREENSHOT, settings.sendScreenshot)
             .putBoolean(KEY_KEEP_AWAKE_LOCKED, settings.keepAwakeWhileLocked)
             .putString(KEY_REMOTE_URL, settings.remoteMacBrainUrl.trim())
+            .putBoolean(KEY_TELEGRAM_ENABLED, settings.telegramEnabled)
+            .putString(KEY_TELEGRAM_BOT_TOKEN, settings.telegramBotToken.trim())
+            .putString(KEY_TELEGRAM_ALLOWED_CHATS, settings.telegramAllowedChatIds.trim())
+            .putBoolean(KEY_TRIAGE_ENABLED, settings.notificationTriageEnabled)
+            .putBoolean(KEY_TRIAGE_WHATSAPP, settings.triageWhatsApp)
+            .putBoolean(KEY_TRIAGE_SLACK, settings.triageSlack)
+            .putBoolean(KEY_TRIAGE_GMAIL, settings.triageGmail)
             .apply()
     }
 
-    private fun createSecurePrefs(context: Context): SharedPreferences {
-        return try {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            EncryptedSharedPreferences.create(
-                context,
-                PREFS_NAME,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        } catch (_: Exception) {
-            context.getSharedPreferences(PREFS_NAME_FALLBACK, Context.MODE_PRIVATE)
-        }
-    }
-
     companion object {
+        @Volatile
+        private var cachedPrefs: SharedPreferences? = null
+
+        private fun getOrCreateSecurePrefs(appContext: Context): SharedPreferences {
+            cachedPrefs?.let { return it }
+            synchronized(this) {
+                cachedPrefs?.let { return it }
+                val created = try {
+                    val masterKey = MasterKey.Builder(appContext)
+                        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                        .build()
+                    EncryptedSharedPreferences.create(
+                        appContext,
+                        PREFS_NAME,
+                        masterKey,
+                        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                    )
+                } catch (_: Exception) {
+                    appContext.getSharedPreferences(PREFS_NAME_FALLBACK, Context.MODE_PRIVATE)
+                }
+                cachedPrefs = created
+                return created
+            }
+        }
+
         private const val PREFS_NAME = "tapuseai_secure_prefs"
         private const val PREFS_NAME_FALLBACK = "tapuseai_prefs"
         private const val KEY_PROVIDER = "provider"
@@ -179,5 +211,12 @@ class SettingsRepository(context: Context) {
         private const val KEY_SEND_SCREENSHOT = "send_screenshot"
         private const val KEY_KEEP_AWAKE_LOCKED = "keep_awake_locked"
         private const val KEY_REMOTE_URL = "remote_url"
+        private const val KEY_TELEGRAM_ENABLED = "telegram_enabled"
+        private const val KEY_TELEGRAM_BOT_TOKEN = "telegram_bot_token"
+        private const val KEY_TELEGRAM_ALLOWED_CHATS = "telegram_allowed_chats"
+        private const val KEY_TRIAGE_ENABLED = "triage_enabled"
+        private const val KEY_TRIAGE_WHATSAPP = "triage_whatsapp"
+        private const val KEY_TRIAGE_SLACK = "triage_slack"
+        private const val KEY_TRIAGE_GMAIL = "triage_gmail"
     }
 }

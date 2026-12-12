@@ -3,16 +3,17 @@ package com.tapuseai.perception
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
 import android.graphics.Rect
-import android.os.Build
-import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.tapuseai.protocol.LumaFingerprint
 import com.tapuseai.protocol.PixelRect
 import com.tapuseai.protocol.ScreenObservation
 import com.tapuseai.protocol.WindowSnapshot
+import com.tapuseai.security.OtpRedactor
+import com.tapuseai.security.SensitiveAppPolicy
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -27,20 +28,59 @@ class ScreenObserver(private val service: AccessibilityService) {
     @Volatile
     private var lastScreenshotAtMs: Long = 0L
 
+    private sealed class ScreenshotOutcome {
+        data class Success(val bitmap: Bitmap) : ScreenshotOutcome()
+        data object SecureWindowBlocked : ScreenshotOutcome()
+        data class Failed(val errorCode: Int) : ScreenshotOutcome()
+    }
+
+    internal sealed class PollingFrameOutcome {
+        data class Frame(val bitmap: Bitmap) : PollingFrameOutcome()
+        data class SecurityBlocked(val reason: String) : PollingFrameOutcome()
+        data object Unavailable : PollingFrameOutcome()
+    }
+
     suspend fun observe(includeScreenshot: Boolean = true): ScreenObservation {
         val (screenW, screenH) = getScreenSizePx()
         val isWideScreen = minOf(screenW, screenH) >= 1400 || (screenW.toFloat() / screenH.coerceAtLeast(1) > 0.72f)
 
         val rawNodes = mutableListOf<UiNodeFilter.RawNode>()
+        val systemOverlayNodes = mutableListOf<UiNodeFilter.RawNode>()
         val targetWindows = mutableListOf<WindowSnapshot>()
         var visibleAppWindowCount = 0
+        var detectedSensitivePkg: String? = null
 
         val windows = service.windows ?: emptyList()
         for (win in windows) {
+            if (win.type == AccessibilityWindowInfo.TYPE_SYSTEM) {
+                // Inspect visible system overlays (e.g. heads-up SMS/WhatsApp OTP banners) ONLY
+                // to collect pixel redaction rects so OTP digits never leak in screenshots.
+                win.root?.let { sysRoot ->
+                    val sysPkg = sysRoot.packageName?.toString().orEmpty()
+                    collectNodesRecursive(
+                        node = sysRoot,
+                        windowId = win.id,
+                        fallbackPkg = sysPkg,
+                        ancestorAd = false,
+                        out = systemOverlayNodes,
+                        depth = 0,
+                        maxDepth = 14,
+                        maxNodes = 160
+                    )
+                    sysRoot.recycle()
+                }
+                continue
+            }
             if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
             val root = win.root ?: continue
             val pkg = root.packageName?.toString() ?: ""
             visibleAppWindowCount++
+
+            if (SensitiveAppPolicy.isSensitivePackage(pkg)) {
+                detectedSensitivePkg = pkg
+                root.recycle()
+                continue
+            }
 
             if (UiNodeFilter.isExcludedPackage(pkg)) {
                 root.recycle()
@@ -75,10 +115,12 @@ class ScreenObserver(private val service: AccessibilityService) {
         }
 
         // Fallback if windows list yielded nothing (e.g., transient focus change)
-        if (targetWindows.isEmpty()) {
+        if (targetWindows.isEmpty() && detectedSensitivePkg == null) {
             service.rootInActiveWindow?.let { root ->
                 val pkg = root.packageName?.toString() ?: ""
-                if (!UiNodeFilter.isExcludedPackage(pkg)) {
+                if (SensitiveAppPolicy.isSensitivePackage(pkg)) {
+                    detectedSensitivePkg = pkg
+                } else if (!UiNodeFilter.isExcludedPackage(pkg)) {
                     val r = Rect()
                     root.getBoundsInScreen(r)
                     val px = PixelRect(r.left, r.top, r.right, r.bottom)
@@ -97,7 +139,29 @@ class ScreenObserver(private val service: AccessibilityService) {
             }
         }
 
+        // Code-layer hard security gate: if a sensitive banking/government/vault app is visible,
+        // abort BEFORE taking any screenshot or formatting any UI content.
+        if (detectedSensitivePkg != null) {
+            val reason = SensitiveAppPolicy.blockedReasonForPackage(detectedSensitivePkg)
+            Log.w("TapUseAI", "ScreenObserver blocked sensitive package: $detectedSensitivePkg")
+            return ScreenObservation(
+                timestampMs = System.currentTimeMillis(),
+                screenWidthPx = screenW,
+                screenHeightPx = screenH,
+                isWideScreen = isWideScreen,
+                isSplitScreen = visibleAppWindowCount >= 2,
+                targetWindows = emptyList(),
+                elements = emptyList(),
+                textSnippets = emptyList(),
+                compactUiPrompt = "SECURITY_GATE_BLOCKED: $reason",
+                somImageBase64 = null,
+                securityBlockedReason = reason
+            )
+        }
+
         val filtered = UiNodeFilter.filterNodes(rawNodes, screenW, screenH)
+        val redactionRects = UiNodeFilter.extractRedactionRects(rawNodes) +
+            UiNodeFilter.extractRedactionRects(systemOverlayNodes)
         val isSplitScreen = visibleAppWindowCount >= 2
 
         val isGameCanvas = filtered.elements.isEmpty() &&
@@ -107,52 +171,91 @@ class ScreenObserver(private val service: AccessibilityService) {
 
         var effectiveElements = filtered.elements
         var usedOnDeviceOcr = false
+        var frameFingerprint: LumaFingerprint? = null
+        var secureWindowBlocked = false
 
         val somBase64 = if (includeScreenshot) {
             val t0 = System.currentTimeMillis()
-            val bmp = takeScreenshotRespectingCooldown()
-            if (bmp != null) {
-                try {
-                    val encoded = if (isGameCanvas) {
-                        val ocrElements = OnDeviceOcrEngine.recognizeElements(
-                            bitmap = bmp,
-                            displayWidth = screenW,
-                            displayHeight = screenH,
-                            windowId = activeWinId,
-                            packageName = activePkg
-                        )
-                        if (ocrElements.isNotEmpty()) {
-                            effectiveElements = ocrElements
-                            usedOnDeviceOcr = true
-                            SomRenderer.renderGameHybridJpegBase64(
-                                sourceBitmap = bmp,
-                                ocrElements = ocrElements,
-                                maxLongEdge = GameModeUtils.GAME_LLM_MAX_LONG_EDGE,
-                                jpegQuality = GameModeUtils.GAME_LLM_JPEG_QUALITY,
-                                coordWidthPx = screenW,
-                                coordHeightPx = screenH
+            when (val outcome = takeScreenshotRespectingCooldown()) {
+                is ScreenshotOutcome.SecureWindowBlocked -> {
+                    secureWindowBlocked = true
+                    Log.w("TapUseAI", "FLAG_SECURE window blocked screenshot (ERROR_TAKE_SCREENSHOT_SECURE_WINDOW)")
+                    null
+                }
+                is ScreenshotOutcome.Success -> {
+                    val bmp = outcome.bitmap
+                    try {
+                        frameFingerprint = LumaFingerprint(FrameDiffUtils.extractLumaFingerprint(bmp))
+                        val encoded = if (isGameCanvas) {
+                            val ocrResult = OnDeviceOcrEngine.recognizeElementsWithRedactions(
+                                bitmap = bmp,
+                                displayWidth = screenW,
+                                displayHeight = screenH,
+                                windowId = activeWinId,
+                                packageName = activePkg
                             )
+                            val combinedRedactions = redactionRects + ocrResult.redactionRects
+                            if (ocrResult.elements.isNotEmpty()) {
+                                effectiveElements = ocrResult.elements
+                                usedOnDeviceOcr = true
+                                SomRenderer.renderGameHybridJpegBase64(
+                                    sourceBitmap = bmp,
+                                    ocrElements = ocrResult.elements,
+                                    maxLongEdge = GameModeUtils.GAME_LLM_MAX_LONG_EDGE,
+                                    jpegQuality = GameModeUtils.GAME_LLM_JPEG_QUALITY,
+                                    coordWidthPx = screenW,
+                                    coordHeightPx = screenH,
+                                    redactionRects = combinedRedactions
+                                )
+                            } else {
+                                SomRenderer.renderWithCoordinateGrid(
+                                    sourceBitmap = bmp,
+                                    maxLongEdge = GameModeUtils.GAME_LLM_MAX_LONG_EDGE,
+                                    jpegQuality = GameModeUtils.GAME_LLM_JPEG_QUALITY,
+                                    coordWidthPx = screenW,
+                                    coordHeightPx = screenH,
+                                    redactionRects = combinedRedactions
+                                )
+                            }
                         } else {
-                            SomRenderer.renderWithCoordinateGrid(
+                            SomRenderer.renderAnnotatedJpegBase64(
                                 sourceBitmap = bmp,
-                                maxLongEdge = GameModeUtils.GAME_LLM_MAX_LONG_EDGE,
-                                jpegQuality = GameModeUtils.GAME_LLM_JPEG_QUALITY
+                                elements = filtered.elements,
+                                coordWidthPx = screenW,
+                                coordHeightPx = screenH,
+                                redactionRects = redactionRects
                             )
                         }
-                    } else {
-                        SomRenderer.renderAnnotatedJpegBase64(bmp, filtered.elements)
+                        Log.i("TapUseAI", "Screenshot + ${if (usedOnDeviceOcr) "OCR-Hybrid" else if (isGameCanvas) "Grid" else "SoM"} ok in ${System.currentTimeMillis() - t0}ms (${encoded.length / 1024}KB b64, ${effectiveElements.size} elems, ${targetWindows.size} wins)")
+                        encoded
+                    } finally {
+                        bmp.recycle()
                     }
-                    Log.i("TapUseAI", "Screenshot + ${if (usedOnDeviceOcr) "OCR-Hybrid" else if (isGameCanvas) "Grid" else "SoM"} ok in ${System.currentTimeMillis() - t0}ms (${encoded.length / 1024}KB b64, ${effectiveElements.size} elems, ${targetWindows.size} wins)")
-                    encoded
-                } finally {
-                    bmp.recycle()
                 }
-            } else {
-                Log.w("TapUseAI", "Screenshot returned null; falling back to UI tree only (${filtered.elements.size} elems)")
-                null
+                is ScreenshotOutcome.Failed -> {
+                    Log.w("TapUseAI", "Screenshot failed (code=${outcome.errorCode}); falling back to UI tree only (${filtered.elements.size} elems)")
+                    null
+                }
             }
         } else {
             null
+        }
+
+        if (secureWindowBlocked) {
+            val reason = "BLOCKED_SECURITY_GATE: FLAG_SECURE protected window detected on screen (ERROR_TAKE_SCREENSHOT_SECURE_WINDOW). Screen content withheld."
+            return ScreenObservation(
+                timestampMs = System.currentTimeMillis(),
+                screenWidthPx = screenW,
+                screenHeightPx = screenH,
+                isWideScreen = isWideScreen,
+                isSplitScreen = isSplitScreen,
+                targetWindows = emptyList(),
+                elements = emptyList(),
+                textSnippets = emptyList(),
+                compactUiPrompt = "SECURITY_GATE_BLOCKED: $reason",
+                somImageBase64 = null,
+                securityBlockedReason = reason
+            )
         }
 
         val compactPrompt = buildString {
@@ -191,19 +294,29 @@ class ScreenObserver(private val service: AccessibilityService) {
             elements = effectiveElements,
             textSnippets = filtered.textSnippets,
             compactUiPrompt = compactPrompt,
-            somImageBase64 = somBase64
+            somImageBase64 = somBase64,
+            frameLumaFingerprint = frameFingerprint
         )
     }
 
     /**
      * Collects accessibility windows and nodes strictly for a single [displayId]
      * (used by Stealth VirtualDisplayDriver so the user's physical display is never inspected).
+     * Returns [blockedPackage] if a sensitive banking/government/vault app is visible on [displayId].
      */
-    fun collectForDisplay(
+    data class DisplayCollectionResult(
+        val windows: List<WindowSnapshot>,
+        val elements: List<com.tapuseai.protocol.UiElement>,
+        val snippets: List<com.tapuseai.protocol.TextSnippet>,
+        val blockedSensitivePackage: String? = null,
+        val redactionRects: List<PixelRect> = emptyList()
+    )
+
+    fun collectForDisplayChecked(
         displayId: Int,
         displayWidthPx: Int,
         displayHeightPx: Int
-    ): Triple<List<WindowSnapshot>, List<com.tapuseai.protocol.UiElement>, List<com.tapuseai.protocol.TextSnippet>> {
+    ): DisplayCollectionResult {
         val rawNodes = mutableListOf<UiNodeFilter.RawNode>()
         val targetWindows = mutableListOf<WindowSnapshot>()
 
@@ -218,6 +331,15 @@ class ScreenObserver(private val service: AccessibilityService) {
             if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
             val root = win.root ?: continue
             val pkg = root.packageName?.toString() ?: ""
+            if (SensitiveAppPolicy.isSensitivePackage(pkg)) {
+                root.recycle()
+                return DisplayCollectionResult(
+                    windows = emptyList(),
+                    elements = emptyList(),
+                    snippets = emptyList(),
+                    blockedSensitivePackage = pkg
+                )
+            }
             if (UiNodeFilter.isExcludedPackage(pkg)) {
                 root.recycle()
                 continue
@@ -251,7 +373,21 @@ class ScreenObserver(private val service: AccessibilityService) {
         }
 
         val filtered = UiNodeFilter.filterNodes(rawNodes, displayWidthPx, displayHeightPx)
-        return Triple(targetWindows, filtered.elements, filtered.textSnippets)
+        return DisplayCollectionResult(
+            windows = targetWindows,
+            elements = filtered.elements,
+            snippets = filtered.textSnippets,
+            redactionRects = UiNodeFilter.extractRedactionRects(rawNodes)
+        )
+    }
+
+    fun collectForDisplay(
+        displayId: Int,
+        displayWidthPx: Int,
+        displayHeightPx: Int
+    ): Triple<List<WindowSnapshot>, List<com.tapuseai.protocol.UiElement>, List<com.tapuseai.protocol.TextSnippet>> {
+        val res = collectForDisplayChecked(displayId, displayWidthPx, displayHeightPx)
+        return Triple(res.windows, res.elements, res.snippets)
     }
 
     private fun collectNodesRecursive(
@@ -260,13 +396,20 @@ class ScreenObserver(private val service: AccessibilityService) {
         fallbackPkg: String,
         ancestorAd: Boolean,
         out: MutableList<UiNodeFilter.RawNode>,
-        depth: Int
+        depth: Int,
+        maxDepth: Int = 40,
+        maxNodes: Int = 600
     ) {
-        if (depth > 40 || out.size > 600) return
+        if (depth > maxDepth || out.size > maxNodes) return
 
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
-        val text = node.text?.toString().orEmpty()
+        val isPasswordNode = node.isPassword
+        val text = if (isPasswordNode) {
+            if (node.text.isNullOrEmpty()) "" else OtpRedactor.REDACTED_PASSWORD
+        } else {
+            node.text?.toString().orEmpty()
+        }
         val desc = node.contentDescription?.toString().orEmpty()
         val hint = node.hintText?.toString().orEmpty()
         val rid = node.viewIdResourceName.orEmpty()
@@ -289,40 +432,83 @@ class ScreenObserver(private val service: AccessibilityService) {
                 scrollable = node.isScrollable,
                 visibleToUser = node.isVisibleToUser,
                 boundsPx = PixelRect(bounds.left, bounds.top, bounds.right, bounds.bottom),
-                ancestorMarkedAd = thisIsAd
+                ancestorMarkedAd = thisIsAd,
+                isPassword = isPasswordNode
             )
         )
 
         val childCount = node.childCount
         for (i in 0 until childCount) {
             val child = node.getChild(i) ?: continue
-            collectNodesRecursive(child, windowId, fallbackPkg, thisIsAd, out, depth + 1)
+            collectNodesRecursive(child, windowId, fallbackPkg, thisIsAd, out, depth + 1, maxDepth, maxNodes)
             child.recycle()
         }
     }
 
-    internal suspend fun captureBitmapForPolling(): Bitmap? = takeScreenshotRespectingCooldown()
+    private fun detectSensitiveVisiblePackageOnDefaultDisplay(): String? {
+        val windows = service.windows ?: emptyList()
+        for (win in windows) {
+            if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val root = win.root ?: continue
+            val pkg = root.packageName?.toString().orEmpty()
+            root.recycle()
+            if (SensitiveAppPolicy.isSensitivePackage(pkg)) return pkg
+        }
+        service.rootInActiveWindow?.let { root ->
+            val pkg = root.packageName?.toString().orEmpty()
+            root.recycle()
+            if (SensitiveAppPolicy.isSensitivePackage(pkg)) return pkg
+        }
+        return null
+    }
 
-    private suspend fun takeScreenshotRespectingCooldown(): Bitmap? {
+    internal suspend fun capturePollingFrame(): PollingFrameOutcome {
+        val sensitivePkg = detectSensitiveVisiblePackageOnDefaultDisplay()
+        if (sensitivePkg != null) {
+            return PollingFrameOutcome.SecurityBlocked(
+                SensitiveAppPolicy.blockedReasonForPackage(sensitivePkg)
+            )
+        }
+        return when (val outcome = takeScreenshotRespectingCooldown()) {
+            is ScreenshotOutcome.Success -> PollingFrameOutcome.Frame(outcome.bitmap)
+            is ScreenshotOutcome.SecureWindowBlocked -> PollingFrameOutcome.SecurityBlocked(
+                "BLOCKED_SECURITY_GATE: FLAG_SECURE protected window detected on screen (ERROR_TAKE_SCREENSHOT_SECURE_WINDOW). Polling aborted."
+            )
+            is ScreenshotOutcome.Failed -> PollingFrameOutcome.Unavailable
+        }
+    }
+
+    internal suspend fun captureBitmapForPolling(): Bitmap? {
+        return when (val outcome = capturePollingFrame()) {
+            is PollingFrameOutcome.Frame -> outcome.bitmap
+            else -> null
+        }
+    }
+
+    private suspend fun takeScreenshotRespectingCooldown(): ScreenshotOutcome {
         val elapsed = System.currentTimeMillis() - lastScreenshotAtMs
         if (elapsed < 1100L) {
             delay(1100L - elapsed)
         }
         val firstAttempt = takeScreenshotOnce()
-        if (firstAttempt != null) {
+        if (firstAttempt is ScreenshotOutcome.Success) {
             lastScreenshotAtMs = System.currentTimeMillis()
+            return firstAttempt
+        }
+        // Never retry or attempt to bypass FLAG_SECURE windows
+        if (firstAttempt is ScreenshotOutcome.SecureWindowBlocked) {
             return firstAttempt
         }
         // Retry once after Android's screenshot interval throttle
         delay(1200L)
         val secondAttempt = takeScreenshotOnce()
-        if (secondAttempt != null) {
+        if (secondAttempt is ScreenshotOutcome.Success) {
             lastScreenshotAtMs = System.currentTimeMillis()
         }
         return secondAttempt
     }
 
-    private suspend fun takeScreenshotOnce(): Bitmap? = withTimeoutOrNull(4500L) {
+    private suspend fun takeScreenshotOnce(): ScreenshotOutcome = withTimeoutOrNull(4500L) {
         suspendCancellableCoroutine { cont ->
             service.takeScreenshot(
                 Display.DEFAULT_DISPLAY,
@@ -336,28 +522,32 @@ class ScreenObserver(private val service: AccessibilityService) {
                         } finally {
                             buffer.close()
                         }
-                        if (cont.isActive) cont.resume(bitmap)
+                        if (cont.isActive) {
+                            cont.resume(
+                                if (bitmap != null) ScreenshotOutcome.Success(bitmap)
+                                else ScreenshotOutcome.Failed(-1)
+                            )
+                        }
                     }
 
                     override fun onFailure(errorCode: Int) {
                         Log.w("TapUseAI", "takeScreenshot failed with errorCode=$errorCode")
-                        if (cont.isActive) cont.resume(null)
+                        if (cont.isActive) {
+                            if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW) {
+                                cont.resume(ScreenshotOutcome.SecureWindowBlocked)
+                            } else {
+                                cont.resume(ScreenshotOutcome.Failed(errorCode))
+                            }
+                        }
                     }
                 }
             )
         }
-    }
+    } ?: ScreenshotOutcome.Failed(-2)
 
     private fun getScreenSizePx(): Pair<Int, Int> {
         val wm = service.getSystemService(WindowManager::class.java)
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.currentWindowMetrics.bounds
-            bounds.width() to bounds.height()
-        } else {
-            val dm = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            wm.defaultDisplay.getRealMetrics(dm)
-            dm.widthPixels to dm.heightPixels
-        }
+        val bounds = wm.currentWindowMetrics.bounds
+        return bounds.width() to bounds.height()
     }
 }

@@ -1,11 +1,15 @@
 package com.tapuseai.ui
 
 import android.app.KeyguardManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -63,6 +67,8 @@ import com.tapuseai.llm.OpenRouterProvider
 import com.tapuseai.protocol.ScreenObservation
 import com.tapuseai.stealth.ShizukuBridge
 import com.tapuseai.stealth.ShizukuStatus
+import com.tapuseai.telegram.TelegramBotClient
+import com.tapuseai.telegram.TelegramGatewayStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -75,6 +81,8 @@ fun SettingsScreen(
     initialSettings: AgentSettings,
     accessibilityConnected: Boolean,
     shizukuStatus: ShizukuStatus,
+    notificationAccessGranted: Boolean = false,
+    telegramStatus: TelegramGatewayStatus = TelegramGatewayStatus(),
     onSave: (AgentSettings) -> Unit,
     onBack: () -> Unit
 ) {
@@ -82,8 +90,11 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var draft by remember(initialSettings) { mutableStateOf(initialSettings) }
     var showKey by remember { mutableStateOf(false) }
+    var showTelegramToken by remember { mutableStateOf(false) }
     var testStatus by remember { mutableStateOf<String?>(null) }
     var isTestingApi by remember { mutableStateOf(false) }
+    var telegramTestStatus by remember { mutableStateOf<String?>(null) }
+    var isTestingTelegram by remember { mutableStateOf(false) }
     var stealthTestStatus by remember { mutableStateOf<String?>(null) }
     var isTestingStealth by remember { mutableStateOf(false) }
     var lockTestStatus by remember { mutableStateOf<String?>(null) }
@@ -542,6 +553,194 @@ fun SettingsScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+        }
+
+        // 4. L0 Zero-UI Message Triage (NotificationListener + RemoteInput)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = TapUseColors.Card),
+            border = BorderStroke(1.dp, TapUseColors.Border),
+            shape = RoundedCornerShape(18.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "4. L0 Zero-UI Message Triage (0 Screenshots)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                ReadinessRow(
+                    title = "Notification Listener Access (RemoteInput 1-Tap Reply)",
+                    ok = notificationAccessGranted,
+                    okLabel = "Granted & Listening",
+                    actionLabel = "Notification Access",
+                    onClick = {
+                        context.startActivity(
+                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                )
+
+                Text(
+                    text = "Android 13+ sideloaded APK note: if the Notification Access toggle is greyed out, open App Info -> ⋮ menu -> Allow restricted settings, then return here.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Enable Background Triage & 1-Tap Confirm Cards", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Quarantined text-only reader (0 tools, OTPs withheld). Never sends a reply until you tap 1-Tap Send.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = draft.notificationTriageEnabled,
+                        onCheckedChange = { draft = draft.copy(notificationTriageEnabled = it) }
+                    )
+                }
+
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = draft.triageWhatsApp,
+                        onClick = { draft = draft.copy(triageWhatsApp = !draft.triageWhatsApp) },
+                        label = { Text("WhatsApp") }
+                    )
+                    FilterChip(
+                        selected = draft.triageSlack,
+                        onClick = { draft = draft.copy(triageSlack = !draft.triageSlack) },
+                        label = { Text("Slack") }
+                    )
+                    FilterChip(
+                        selected = draft.triageGmail,
+                        onClick = { draft = draft.copy(triageGmail = !draft.triageGmail) },
+                        label = { Text("Gmail") }
+                    )
+                }
+            }
+        }
+
+        // 5. Zero-Battery Wake Links & Telegram Remote Gateway
+        Card(
+            colors = CardDefaults.cardColors(containerColor = TapUseColors.Card),
+            border = BorderStroke(1.dp, TapUseColors.Border),
+            shape = RoundedCornerShape(18.dp)
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "5. Zero-Battery Wake & Telegram Remote Dispatch",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                Text(
+                    text = "Bind these tapuseai:// links in Samsung Modes & Routines, Bixby Quick Commands, or Good Lock RegiStar Back-Tap (no side-key remap needed):",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                val copyDeepLink: (String) -> Unit = { uri ->
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("TapUseAI Deep Link", uri))
+                    Toast.makeText(context, "Copied: $uri", Toast.LENGTH_SHORT).show()
+                }
+
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AssistChip(
+                        onClick = { copyDeepLink("tapuseai://voice") },
+                        label = { Text("Copy tapuseai://voice", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    AssistChip(
+                        onClick = { copyDeepLink("tapuseai://run?preset=news") },
+                        label = { Text("Copy preset=news", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    AssistChip(
+                        onClick = { copyDeepLink("tapuseai://run?preset=star_rail") },
+                        label = { Text("Copy preset=star_rail", style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Telegram Remote Gateway (Voice & Text)", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Status: ${telegramStatus.detail}. Runs tasks even while locked and sends results back.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (telegramStatus.running) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = draft.telegramEnabled,
+                        onCheckedChange = { draft = draft.copy(telegramEnabled = it) }
+                    )
+                }
+
+                OutlinedTextField(
+                    value = draft.telegramBotToken,
+                    onValueChange = { draft = draft.copy(telegramBotToken = it) },
+                    label = { Text("Telegram Bot Token (Keystore Encrypted)") },
+                    visualTransformation = if (showTelegramToken) VisualTransformation.None else PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Reveal Telegram token", style = MaterialTheme.typography.bodySmall)
+                    Switch(checked = showTelegramToken, onCheckedChange = { showTelegramToken = it })
+                }
+
+                OutlinedTextField(
+                    value = draft.telegramAllowedChatIds,
+                    onValueChange = { draft = draft.copy(telegramAllowedChatIds = it) },
+                    label = { Text("Allowed Telegram Chat IDs (Required Allowlist)") },
+                    placeholder = { Text("e.g. 123456789 (send /id to your bot to inspect)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedButton(
+                    enabled = !isTestingTelegram && draft.telegramBotToken.isNotBlank(),
+                    onClick = {
+                        isTestingTelegram = true
+                        telegramTestStatus = "Testing Telegram bot token..."
+                        scope.launch {
+                            val res = runCatching {
+                                val bot = TelegramBotClient(draft.telegramBotToken.trim())
+                                "OK! Connected as ${bot.getMe()}"
+                            }.getOrElse { err ->
+                                "Failed: ${TelegramBotClient.sanitizeTokenFromError(err.message ?: "error", draft.telegramBotToken)}"
+                            }
+                            telegramTestStatus = res
+                            isTestingTelegram = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (isTestingTelegram) "Testing Telegram Bot..." else "Test Telegram Bot Connection")
+                }
+
+                telegramTestStatus?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (msg.startsWith("OK!")) Color(0xFF34D399) else MaterialTheme.colorScheme.error
+                    )
+                }
             }
         }
 

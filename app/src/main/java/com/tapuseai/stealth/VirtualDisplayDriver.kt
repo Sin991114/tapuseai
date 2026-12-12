@@ -17,11 +17,14 @@ import com.tapuseai.perception.SomRenderer
 import com.tapuseai.perception.UiNodeFilter
 import com.tapuseai.protocol.ActionResult
 import com.tapuseai.protocol.AgentAction
+import com.tapuseai.protocol.LumaFingerprint
 import com.tapuseai.protocol.NormRect
 import com.tapuseai.protocol.PixelRect
 import com.tapuseai.protocol.ScreenObservation
 import com.tapuseai.protocol.UiElement
 import com.tapuseai.protocol.WindowSnapshot
+import com.tapuseai.security.DisplayWindowSecurityParser
+import com.tapuseai.security.SensitiveAppPolicy
 import com.tapuseai.service.TapUseAccessibilityService
 import com.tapuseai.util.TextFormatter
 import kotlinx.coroutines.Dispatchers
@@ -86,29 +89,97 @@ class VirtualDisplayDriver(
             runCatching { service.keepDisplayAwake() }
         }
 
-        // 1. Read UI tree strictly scoped to our hidden virtual display (if Accessibility is on)
-        val a11y = TapUseAccessibilityService.current()
-        val (rawWindows, a11yElements, snippets) = if (a11y != null) {
-            a11y.observer.collectForDisplay(id, widthPx, heightPx)
-        } else {
-            Triple(emptyList(), emptyList(), emptyList())
+        // 1. Pre-flight code-layer security check on the hidden VirtualDisplay (uid=2000 dumpsys)
+        val shellSecurity = runCatching {
+            DisplayWindowSecurityParser.DisplaySecuritySnapshot.decode(service.inspectDisplaySecurity())
+        }.getOrNull()
+        val shellBlockedReason = shellSecurity?.blockedReason()
+        if (shellBlockedReason != null) {
+            Log.w(TAG, "VirtualDisplayDriver observe blocked by Shell security gate: $shellBlockedReason")
+            return@withContext ScreenObservation(
+                timestampMs = System.currentTimeMillis(),
+                screenWidthPx = widthPx,
+                screenHeightPx = heightPx,
+                isWideScreen = isLandscape,
+                isSplitScreen = false,
+                targetWindows = emptyList(),
+                elements = emptyList(),
+                textSnippets = emptyList(),
+                compactUiPrompt = "SECURITY_GATE_BLOCKED: $shellBlockedReason",
+                somImageBase64 = null,
+                securityBlockedReason = shellBlockedReason
+            )
         }
 
-        // 2. Capture frame directly from the virtual display's ImageReader Surface.
+        // 2. Read UI tree strictly scoped to our hidden virtual display (if Accessibility is on)
+        val a11y = TapUseAccessibilityService.current()
+        val collected = if (a11y != null) {
+            a11y.observer.collectForDisplayChecked(id, widthPx, heightPx)
+        } else {
+            null
+        }
+        if (collected?.blockedSensitivePackage != null) {
+            val reason = SensitiveAppPolicy.blockedReasonForPackage(collected.blockedSensitivePackage)
+            Log.w(TAG, "VirtualDisplayDriver observe blocked sensitive A11y package: ${collected.blockedSensitivePackage}")
+            return@withContext ScreenObservation(
+                timestampMs = System.currentTimeMillis(),
+                screenWidthPx = widthPx,
+                screenHeightPx = heightPx,
+                isWideScreen = isLandscape,
+                isSplitScreen = false,
+                targetWindows = emptyList(),
+                elements = emptyList(),
+                textSnippets = emptyList(),
+                compactUiPrompt = "SECURITY_GATE_BLOCKED: $reason",
+                somImageBase64 = null,
+                securityBlockedReason = reason
+            )
+        }
+        val rawWindows = collected?.windows.orEmpty()
+        val a11yElements = collected?.elements.orEmpty()
+        val snippets = collected?.snippets.orEmpty()
+        val a11yRedactionRects = collected?.redactionRects.orEmpty()
+
+        // 3. Capture frame directly from the virtual display's ImageReader Surface.
         // In Game / Pure-Vision mode (0 Accessibility elements), capture sharp 1280px for local 0-token ML Kit OCR,
         // then downscale the annotated JPEG to 910x512 (strictly 2 vision tiles -> ~61% fewer image tokens!).
         val isCanvasSurface = isLandscape || a11yElements.isEmpty()
         val captureLongEdge = if (isCanvasSurface) GameModeUtils.GAME_OCR_CAPTURE_LONG_EDGE else 1080
         val captureQuality = if (isCanvasSurface) GameModeUtils.GAME_OCR_CAPTURE_QUALITY else 78
         val rawJpeg = if (includeScreenshot) service.captureJpeg(captureLongEdge, captureQuality) else null
+        if (includeScreenshot && rawJpeg == null) {
+            // Re-verify if captureJpeg returned null because a FLAG_SECURE or sensitive window opened asynchronously
+            val postCaptureBlocked = runCatching {
+                DisplayWindowSecurityParser.DisplaySecuritySnapshot.decode(service.inspectDisplaySecurity())
+                    ?.blockedReason()
+            }.getOrNull()
+            if (postCaptureBlocked != null) {
+                Log.w(TAG, "VirtualDisplayDriver observe blocked post-capture: $postCaptureBlocked")
+                return@withContext ScreenObservation(
+                    timestampMs = System.currentTimeMillis(),
+                    screenWidthPx = widthPx,
+                    screenHeightPx = heightPx,
+                    isWideScreen = isLandscape,
+                    isSplitScreen = false,
+                    targetWindows = emptyList(),
+                    elements = emptyList(),
+                    textSnippets = emptyList(),
+                    compactUiPrompt = "SECURITY_GATE_BLOCKED: $postCaptureBlocked",
+                    somImageBase64 = null,
+                    securityBlockedReason = postCaptureBlocked
+                )
+            }
+        }
         val hasRenderedFrame = rawJpeg != null && rawJpeg.isNotEmpty()
 
         // If Unity/3D canvas exposed no Accessibility window yet, synthesize window info when we have a live frame
-        val effectiveWindows = if (rawWindows.isEmpty() && hasRenderedFrame && lastLaunchedPackage != null) {
+        val effectivePkgFromShell = shellSecurity?.activePackages?.firstOrNull { !UiNodeFilter.isExcludedPackage(it) }
+        val fallbackPkg = effectivePkgFromShell ?: lastLaunchedPackage
+        val effectiveWindows = if (rawWindows.isEmpty() && hasRenderedFrame && fallbackPkg != null) {
             listOf(
                 WindowSnapshot(
                     windowId = id,
-                    packageName = lastLaunchedPackage!!,
+                    packageName = fallbackPkg,
                     title = "Active Game / Vision Surface",
                     boundsPx = PixelRect(0, 0, widthPx, heightPx),
                     boundsNorm = NormRect(0, 0, 1000, 1000),
@@ -118,15 +189,17 @@ class VirtualDisplayDriver(
         } else {
             rawWindows
         }
-        val activePackageName = effectiveWindows.firstOrNull()?.packageName ?: lastLaunchedPackage.orEmpty()
+        val activePackageName = effectiveWindows.firstOrNull()?.packageName ?: fallbackPkg.orEmpty()
 
         var effectiveElements: List<UiElement> = a11yElements
         var usedOnDeviceOcr = false
+        var frameFingerprint: LumaFingerprint? = null
 
         val somBase64 = if (hasRenderedFrame) {
             val bmp = BitmapFactory.decodeByteArray(rawJpeg!!, 0, rawJpeg.size)
             if (bmp != null) {
                 try {
+                    frameFingerprint = LumaFingerprint(FrameDiffUtils.extractLumaFingerprint(bmp))
                     if (a11yElements.isNotEmpty()) {
                         SomRenderer.renderAnnotatedJpegBase64(
                             sourceBitmap = bmp,
@@ -134,41 +207,50 @@ class VirtualDisplayDriver(
                             maxLongEdge = captureLongEdge,
                             jpegQuality = captureQuality,
                             coordWidthPx = widthPx,
-                            coordHeightPx = heightPx
+                            coordHeightPx = heightPx,
+                            redactionRects = a11yRedactionRects
                         )
                     } else {
                         // Run offline on-device Chinese + Latin OCR (0 tokens, ~35ms)
-                        val ocrElements = OnDeviceOcrEngine.recognizeElements(
+                        val ocrResult = OnDeviceOcrEngine.recognizeElementsWithRedactions(
                             bitmap = bmp,
                             displayWidth = widthPx,
                             displayHeight = heightPx,
                             windowId = id,
                             packageName = activePackageName
                         )
-                        if (ocrElements.isNotEmpty()) {
-                            effectiveElements = ocrElements
+                        val combinedRedactions = a11yRedactionRects + ocrResult.redactionRects
+                        if (ocrResult.elements.isNotEmpty()) {
+                            effectiveElements = ocrResult.elements
                             usedOnDeviceOcr = true
                             SomRenderer.renderGameHybridJpegBase64(
                                 sourceBitmap = bmp,
-                                ocrElements = ocrElements,
+                                ocrElements = ocrResult.elements,
                                 maxLongEdge = GameModeUtils.GAME_LLM_MAX_LONG_EDGE,
                                 jpegQuality = GameModeUtils.GAME_LLM_JPEG_QUALITY,
                                 coordWidthPx = widthPx,
-                                coordHeightPx = heightPx
+                                coordHeightPx = heightPx,
+                                redactionRects = combinedRedactions
                             )
                         } else {
                             SomRenderer.renderWithCoordinateGrid(
                                 sourceBitmap = bmp,
                                 maxLongEdge = GameModeUtils.GAME_LLM_MAX_LONG_EDGE,
-                                jpegQuality = GameModeUtils.GAME_LLM_JPEG_QUALITY
+                                jpegQuality = GameModeUtils.GAME_LLM_JPEG_QUALITY,
+                                coordWidthPx = widthPx,
+                                coordHeightPx = heightPx,
+                                redactionRects = combinedRedactions
                             )
                         }
                     }
                 } finally {
                     bmp.recycle()
                 }
-            } else {
+            } else if (a11yRedactionRects.isEmpty()) {
                 Base64.encodeToString(rawJpeg, Base64.NO_WRAP)
+            } else {
+                Log.w(TAG, "Refused to send unmasked raw JPEG when redaction rects were pending and bitmap decode failed")
+                null
             }
         } else {
             if (includeScreenshot) {
@@ -219,7 +301,8 @@ class VirtualDisplayDriver(
             elements = effectiveElements,
             textSnippets = snippets,
             compactUiPrompt = compactPrompt,
-            somImageBase64 = somBase64
+            somImageBase64 = somBase64,
+            frameLumaFingerprint = frameFingerprint
         )
     }
 
@@ -236,11 +319,26 @@ class VirtualDisplayDriver(
         onProgress: (String) -> Unit
     ): ActionResult = withContext(Dispatchers.IO) {
         var id = if (displayId > 0) displayId else ensureActiveDisplay()
-        when (action.type.lowercase()) {
+        val actionType = action.type.lowercase()
+        if (observation.securityBlockedReason != null &&
+            actionType in setOf("tap_element", "tap_xy", "type_text", "scroll", "wait_until")
+        ) {
+            return@withContext ActionResult(false, observation.securityBlockedReason)
+        }
+        when (actionType) {
             "open_app" -> {
                 val query = action.app.orEmpty().trim()
+                if (SensitiveAppPolicy.isSensitiveQuery(query)) {
+                    return@withContext ActionResult(false, SensitiveAppPolicy.blockedReasonForQuery(query))
+                }
                 val component = resolveComponent(query)
                     ?: return@withContext ActionResult(false, "App '$query' not found")
+                if (SensitiveAppPolicy.isSensitiveComponent(component)) {
+                    return@withContext ActionResult(
+                        false,
+                        SensitiveAppPolicy.blockedReasonForQuery(query, component.substringBefore('/'))
+                    )
+                }
                 val isGame = GameModeUtils.isLandscapePackage(component) ||
                     action.direction.equals("landscape", ignoreCase = true)
                 if (isGame) {
@@ -346,7 +444,16 @@ class VirtualDisplayDriver(
 
         if (watchChange) {
             val baseJpeg = runCatching { service.captureJpeg(640, 65) }.getOrNull()
-            if (baseJpeg != null && baseJpeg.isNotEmpty()) {
+            if (baseJpeg == null) {
+                val blocked = runCatching {
+                    DisplayWindowSecurityParser.DisplaySecuritySnapshot.decode(service.inspectDisplaySecurity())
+                        ?.blockedReason()
+                }.getOrNull()
+                if (blocked != null) {
+                    Log.w(TAG, "wait_until aborted before baseline capture by security gate: $blocked")
+                    return ActionResult(false, blocked)
+                }
+            } else if (baseJpeg.isNotEmpty()) {
                 val bmp = BitmapFactory.decodeByteArray(baseJpeg, 0, baseJpeg.size)
                 if (bmp != null) {
                     try {
@@ -383,6 +490,16 @@ class VirtualDisplayDriver(
 
             val capLongEdge = if (targets.isNotEmpty()) GameModeUtils.GAME_OCR_CAPTURE_LONG_EDGE else 640
             val jpeg = runCatching { service.captureJpeg(capLongEdge, 70) }.getOrNull()
+            if (jpeg == null) {
+                val sec = runCatching {
+                    DisplayWindowSecurityParser.DisplaySecuritySnapshot.decode(service.inspectDisplaySecurity())
+                }.getOrNull()
+                val blocked = sec?.blockedReason()
+                if (blocked != null) {
+                    Log.w(TAG, "wait_until aborted by security gate: $blocked")
+                    return ActionResult(false, blocked)
+                }
+            }
             if (jpeg != null && jpeg.isNotEmpty()) {
                 val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
                 if (bmp != null) {

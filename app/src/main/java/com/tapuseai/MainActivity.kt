@@ -24,9 +24,11 @@ import androidx.core.content.ContextCompat
 import com.tapuseai.brain.AgentRuntime
 import com.tapuseai.data.SettingsRepository
 import com.tapuseai.data.VoiceLanguage
+import com.tapuseai.notification.NotificationTriageService
 import com.tapuseai.service.AgentForegroundService
 import com.tapuseai.service.TapUseAccessibilityService
 import com.tapuseai.stealth.ShizukuBridge
+import com.tapuseai.telegram.TelegramGatewayService
 import com.tapuseai.ui.ConsoleScreen
 import com.tapuseai.ui.SettingsScreen
 import com.tapuseai.ui.TapUseTheme
@@ -34,6 +36,7 @@ import com.tapuseai.ui.TapUseTheme
 class MainActivity : ComponentActivity() {
 
     private val composerState = mutableStateOf("")
+    private val notifAccessState = mutableStateOf(false)
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -57,6 +60,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         AgentRuntime.init(this)
         ShizukuBridge.init()
+        notifAccessState.value = NotificationTriageService.isNotificationAccessGranted(this)
+        TelegramGatewayService.syncWithSettings(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -78,6 +83,9 @@ class MainActivity : ComponentActivity() {
                 val selectedRunId by AgentRuntime.selectedRunId.collectAsState()
                 val accessibilityConnected by TapUseAccessibilityService.isConnected.collectAsState()
                 val shizukuStatus by ShizukuBridge.status.collectAsState()
+                val notificationListenerConnected by NotificationTriageService.isConnected.collectAsState()
+                val notificationAccessGranted = notificationListenerConnected || notifAccessState.value
+                val telegramStatus by TelegramGatewayService.status.collectAsState()
                 val composerText by composerState
 
                 Surface(
@@ -91,9 +99,12 @@ class MainActivity : ComponentActivity() {
                             initialSettings = settings,
                             accessibilityConnected = accessibilityConnected,
                             shizukuStatus = shizukuStatus,
+                            notificationAccessGranted = notificationAccessGranted,
+                            telegramStatus = telegramStatus,
                             onSave = { updated ->
                                 repo.save(updated)
                                 settings = updated
+                                TelegramGatewayService.syncWithSettings(this@MainActivity)
                             },
                             onBack = { inSettings = false }
                         )
@@ -142,6 +153,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         ShizukuBridge.refreshStatus()
+        notifAccessState.value = NotificationTriageService.isNotificationAccessGranted(this)
     }
 
     private fun launchVoiceInput(lang: VoiceLanguage) {

@@ -37,11 +37,29 @@ object OnDeviceOcrEngine {
         displayHeight: Int,
         windowId: Int,
         packageName: String
-    ): List<UiElement> {
+    ): List<UiElement> = recognizeElementsWithRedactions(
+        bitmap = bitmap,
+        displayWidth = displayWidth,
+        displayHeight = displayHeight,
+        windowId = windowId,
+        packageName = packageName
+    ).elements
+
+    /**
+     * Runs offline OCR on [bitmap] and returns both display-space [UiElement]s and any
+     * OTP pixel [OcrElementBuilder.OcrBuildResult.redactionRects] collected prior to truncation.
+     */
+    suspend fun recognizeElementsWithRedactions(
+        bitmap: Bitmap,
+        displayWidth: Int,
+        displayHeight: Int,
+        windowId: Int,
+        packageName: String
+    ): OcrElementBuilder.OcrBuildResult {
         val t0 = System.currentTimeMillis()
-        val result = recognizeInternal(bitmap) ?: return emptyList()
+        val result = recognizeInternal(bitmap) ?: return OcrElementBuilder.OcrBuildResult(emptyList(), emptyList())
         val rawItems = extractSplitRawItems(result)
-        val elements = OcrElementBuilder.buildElements(
+        val built = OcrElementBuilder.buildElementsWithRedactions(
             items = rawItems,
             bitmapWidth = bitmap.width,
             bitmapHeight = bitmap.height,
@@ -52,9 +70,9 @@ object OnDeviceOcrEngine {
         )
         Log.i(
             TAG,
-            "On-device OCR ok in ${System.currentTimeMillis() - t0}ms: ${elements.size} targets from ${rawItems.size} raw items (${bitmap.width}x${bitmap.height})"
+            "On-device OCR ok in ${System.currentTimeMillis() - t0}ms: ${built.elements.size} targets (${built.redactionRects.size} redacted) from ${rawItems.size} raw items (${bitmap.width}x${bitmap.height})"
         )
-        return elements
+        return built
     }
 
     /**

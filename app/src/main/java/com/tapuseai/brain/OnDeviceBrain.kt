@@ -77,7 +77,9 @@ class OnDeviceBrain(
         val stepOffset = continuation?.startingStepOffset ?: 0
         val turnIndex = continuation?.turnIndex ?: 1
         val sessionContext = continuation?.let { buildSessionContext(it) }
+        val loopGuard = StepLoopGuard()
         var pendingUserReply: String? = null
+        var pendingGuardAlert: String? = null
         var consecutiveErrors = 0
 
         try {
@@ -93,6 +95,49 @@ class OnDeviceBrain(
                 callbacks.onStatus("$stepLabel: Observing screen...")
                 val observation = driver.observe(includeScreenshot = settings.sendScreenshot)
                 val primaryPkg = observation.targetWindows.firstOrNull()?.packageName ?: "TapUseAI"
+
+                // Code-layer hard security gate: NEVER transmit protected banking/government/FLAG_SECURE
+                // screen observations or screenshots to any cloud LLM. Pause immediately for human control.
+                val blockedReason = observation.securityBlockedReason
+                if (blockedReason != null) {
+                    callbacks.onObservation(
+                        somBase64 = null,
+                        isWideScreen = observation.isWideScreen,
+                        isSplitScreen = observation.isSplitScreen,
+                        activeApp = "PROTECTED"
+                    )
+                    callbacks.onStep(
+                        record = StepRecord(
+                            stepIndex = globalStep,
+                            thought = "Security hard gate intercepted protected surface before LLM call",
+                            actionSummary = "security_gate(paused)",
+                            resultSummary = blockedReason,
+                            success = false,
+                            turnIndex = turnIndex
+                        ),
+                        scratchpadSnapshot = scratchpad.toList(),
+                        totalPromptTokens = totalPromptTokens,
+                        totalOutputTokens = totalOutputTokens
+                    )
+                    val reply = callbacks.awaitUserConfirmation(
+                        "Security Gate Paused:\n$blockedReason\n\nNo screenshot or text was sent to any AI model. Leave the protected screen and confirm to resume, or cancel to stop."
+                    )
+                    if (reply == null) {
+                        callbacks.onFinished("Stopped safely by code-layer security gate.")
+                        return
+                    }
+                    pendingUserReply = reply
+                    loopGuard.recordStepExecution(
+                        stepIndex = turnStep,
+                        observation = observation,
+                        executedActions = emptyList(),
+                        allSucceeded = true,
+                        wasAskUser = true
+                    )
+                    history.add("Step $globalStep: security_gate paused ($blockedReason) -> user replied '$reply'")
+                    continue
+                }
+
                 callbacks.onObservation(
                     somBase64 = observation.somImageBase64,
                     isWideScreen = observation.isWideScreen,
@@ -100,13 +145,26 @@ class OnDeviceBrain(
                     activeApp = primaryPkg
                 )
 
+                val obsAssessment = loopGuard.onNewObservation(turnStep, observation)
+                val combinedGuardAlert = listOfNotNull(
+                    obsAssessment.promptAlert,
+                    pendingGuardAlert
+                ).distinct().joinToString("\n").takeIf { it.isNotBlank() }
+                pendingGuardAlert = null
+
                 currentCoroutineContext().ensureActive()
                 val isGameMode = GameModeUtils.isLandscapeGoal(goal) ||
                     (continuation != null && GameModeUtils.isLandscapeGoal(continuation.originalGoal)) ||
                     observation.targetWindows.any { GameModeUtils.isLandscapePackage(it.packageName) } ||
                     observation.compactUiPrompt.contains("GAME_MODE")
 
-                callbacks.onStatus("$stepLabel: Thinking (${provider.name})...")
+                callbacks.onStatus(
+                    if (obsAssessment.circuitBreakerTripped) {
+                        "$stepLabel: Circuit breaker (<3% change) — switching strategy..."
+                    } else {
+                        "$stepLabel: Thinking (${provider.name})..."
+                    }
+                )
 
                 val turnResult = try {
                     provider.nextDecision(
@@ -119,7 +177,8 @@ class OnDeviceBrain(
                             history = history.toList(),
                             userReply = pendingUserReply,
                             sessionContext = sessionContext,
-                            isGameMode = isGameMode
+                            isGameMode = isGameMode,
+                            guardAlert = combinedGuardAlert
                         )
                     )
                 } catch (ce: CancellationException) {
@@ -144,6 +203,7 @@ class OnDeviceBrain(
                         callbacks.onError("Model call failed: $errMsg")
                         return
                     }
+                    loopGuard.recordNoActionStep()
                     continue
                 }
 
@@ -153,12 +213,61 @@ class OnDeviceBrain(
                 totalOutputTokens += turnResult.outputTokens
 
                 val decision = turnResult.decision
+                val scratchpadWasEmptyBeforeTurn = scratchpad.isEmpty()
                 val delta = decision.scratchpadAppend?.trim()?.takeIf { it.isNotEmpty() }
                 if (delta != null) {
                     scratchpad.add(delta)
                 }
 
                 val actionsToRun = decision.resolvedActions()
+
+                // Hard code-layer circuit breaker: block repeated dead actions after >=2 consecutive <3% stagnant steps
+                when (val actionGate = loopGuard.checkActionAllowed(actionsToRun)) {
+                    is StepLoopGuard.ActionGateDecision.HardBlocked -> {
+                        history.add("Step $globalStep: circuit_breaker -> BLOCKED (${actionGate.reason.take(110)})")
+                        callbacks.onStep(
+                            record = StepRecord(
+                                stepIndex = globalStep,
+                                thought = decision.thought,
+                                actionSummary = "circuit_breaker(blocked)",
+                                resultSummary = actionGate.reason,
+                                success = false,
+                                scratchpadDelta = delta,
+                                promptTokens = turnResult.promptTokens,
+                                outputTokens = turnResult.outputTokens,
+                                turnIndex = turnIndex
+                            ),
+                            scratchpadSnapshot = scratchpad.toList(),
+                            totalPromptTokens = totalPromptTokens,
+                            totalOutputTokens = totalOutputTokens
+                        )
+                        if (actionGate.shouldEscalateToUser) {
+                            val reply = callbacks.awaitUserConfirmation(
+                                "Anti-loop circuit breaker triggered:\n${actionGate.reason}\n\nProvide guidance to continue, or cancel to stop."
+                            )
+                            if (reply == null) {
+                                callbacks.onFinished("Stopped by anti-loop circuit breaker.")
+                                return
+                            }
+                            pendingUserReply = reply
+                            loopGuard.recordStepExecution(
+                                stepIndex = turnStep,
+                                observation = observation,
+                                executedActions = emptyList(),
+                                allSucceeded = true,
+                                wasAskUser = true
+                            )
+                            history.add("Step $globalStep: circuit_breaker escalated -> user replied '$reply'")
+                        } else {
+                            pendingGuardAlert = actionGate.reason
+                            loopGuard.recordNoActionStep()
+                        }
+                        continue
+                    }
+                    StepLoopGuard.ActionGateDecision.Allowed -> Unit
+                }
+
+                val executedActions = mutableListOf<AgentAction>()
                 val executedDescs = mutableListOf<String>()
                 val executedResults = mutableListOf<ActionResult>()
                 var terminalFinishAction: AgentAction? = null
@@ -192,6 +301,7 @@ class OnDeviceBrain(
                             callbacks.onStatus("$prefix: $progressMsg")
                         }
                     )
+                    executedActions.add(subAction)
                     executedDescs.add(subDesc)
                     executedResults.add(execResult)
                     if (!execResult.success) {
@@ -200,32 +310,82 @@ class OnDeviceBrain(
                 }
 
                 if (terminalFinishAction != null) {
-                    val summary = terminalFinishAction.message?.takeIf { it.isNotBlank() }
-                        ?: scratchpad.joinToString("\n")
-                            .ifBlank { "Task completed." }
-                    val summaryAction = if (executedDescs.isNotEmpty()) {
-                        "batch(${executedDescs.size + 1}): ${executedDescs.joinToString(" -> ")} -> finish"
-                    } else {
-                        "finish"
+                    when (
+                        val finishGate = loopGuard.checkFinishAllowed(
+                            observation = observation,
+                            sameTurnExecutedActions = executedActions,
+                            scratchpadEmpty = scratchpadWasEmptyBeforeTurn,
+                            isContinuation = continuation != null,
+                            stepIndex = turnStep,
+                            maxSteps = settings.maxSteps,
+                            goal = goal
+                        )
+                    ) {
+                        is StepLoopGuard.FinishGateDecision.Rejected -> {
+                            if (executedActions.isNotEmpty()) {
+                                loopGuard.recordStepExecution(
+                                    stepIndex = turnStep,
+                                    observation = observation,
+                                    executedActions = executedActions,
+                                    allSucceeded = executedResults.all { it.success }
+                                )
+                            } else {
+                                loopGuard.recordNoActionStep()
+                            }
+                            pendingGuardAlert = finishGate.reason
+                            val executedPrefix = if (executedDescs.isNotEmpty()) {
+                                "${executedDescs.joinToString(" -> ")} -> "
+                            } else {
+                                ""
+                            }
+                            history.add("Step $globalStep: ${executedPrefix}finish_rejected -> ${finishGate.reason.take(120)}")
+                            callbacks.onStep(
+                                record = StepRecord(
+                                    stepIndex = globalStep,
+                                    thought = decision.thought,
+                                    actionSummary = "finish_rejected",
+                                    resultSummary = finishGate.reason,
+                                    success = false,
+                                    scratchpadDelta = delta,
+                                    promptTokens = turnResult.promptTokens,
+                                    outputTokens = turnResult.outputTokens,
+                                    turnIndex = turnIndex
+                                ),
+                                scratchpadSnapshot = scratchpad.toList(),
+                                totalPromptTokens = totalPromptTokens,
+                                totalOutputTokens = totalOutputTokens
+                            )
+                            continue
+                        }
+                        StepLoopGuard.FinishGateDecision.Allowed -> {
+                            val summary = terminalFinishAction.message?.takeIf { it.isNotBlank() }
+                                ?: scratchpad.joinToString("\n")
+                                    .ifBlank { "Task completed." }
+                            val summaryAction = if (executedDescs.isNotEmpty()) {
+                                "batch(${executedDescs.size + 1}): ${executedDescs.joinToString(" -> ")} -> finish"
+                            } else {
+                                "finish"
+                            }
+                            callbacks.onStep(
+                                record = StepRecord(
+                                    stepIndex = globalStep,
+                                    thought = decision.thought,
+                                    actionSummary = summaryAction,
+                                    resultSummary = summary,
+                                    success = true,
+                                    scratchpadDelta = delta,
+                                    promptTokens = turnResult.promptTokens,
+                                    outputTokens = turnResult.outputTokens,
+                                    turnIndex = turnIndex
+                                ),
+                                scratchpadSnapshot = scratchpad.toList(),
+                                totalPromptTokens = totalPromptTokens,
+                                totalOutputTokens = totalOutputTokens
+                            )
+                            callbacks.onFinished(summary)
+                            return
+                        }
                     }
-                    callbacks.onStep(
-                        record = StepRecord(
-                            stepIndex = globalStep,
-                            thought = decision.thought,
-                            actionSummary = summaryAction,
-                            resultSummary = summary,
-                            success = true,
-                            scratchpadDelta = delta,
-                            promptTokens = turnResult.promptTokens,
-                            outputTokens = turnResult.outputTokens,
-                            turnIndex = turnIndex
-                        ),
-                        scratchpadSnapshot = scratchpad.toList(),
-                        totalPromptTokens = totalPromptTokens,
-                        totalOutputTokens = totalOutputTokens
-                    )
-                    callbacks.onFinished(summary)
-                    return
                 }
 
                 if (terminalAskAction != null) {
@@ -252,6 +412,13 @@ class OnDeviceBrain(
                         return
                     }
                     pendingUserReply = reply
+                    loopGuard.recordStepExecution(
+                        stepIndex = turnStep,
+                        observation = observation,
+                        executedActions = emptyList(),
+                        allSucceeded = true,
+                        wasAskUser = true
+                    )
                     history.add("Step $globalStep: asked user '$question' -> user replied '$reply'")
                     continue
                 }
@@ -262,6 +429,12 @@ class OnDeviceBrain(
                     "batch(${executedDescs.size}): ${executedDescs.joinToString(" -> ")}"
                 }
                 val allOk = executedResults.isNotEmpty() && executedResults.all { it.success }
+                loopGuard.recordStepExecution(
+                    stepIndex = turnStep,
+                    observation = observation,
+                    executedActions = executedActions,
+                    allSucceeded = allOk
+                )
                 val combinedResultMsg = if (executedResults.size <= 1) {
                     executedResults.firstOrNull()?.message ?: "No action executed"
                 } else {

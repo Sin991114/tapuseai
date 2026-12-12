@@ -5,4 +5,7 @@
     <string name="accessibility_service_description">Allows TapUseAI to inspect multi-window UI trees, capture screenshots without popups, and perform taps, scrolls, and text input on your Android device.</string>
     <string name="shortcut_quick_ask_short">Quick Ask</string>
     <string name="shortcut_quick_ask_long">Quick Ask in Stealth Background</string>
+    <string name="shortcut_voice_ask_short">Voice Run</string>
+    <string name="shortcut_voice_ask_long">Hands-Free Voice Run</string>
+    <string name="notification_triage_service_label">TapUseAI L0 Message Triage</string>
 </resources>

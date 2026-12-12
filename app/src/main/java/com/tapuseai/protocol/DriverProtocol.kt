@@ -2,6 +2,7 @@ package com.tapuseai.protocol
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /**
  * Shared protocol between the Android native driver and any AgentBrain:
@@ -71,6 +72,19 @@ data class TextSnippet(
     val boundsNorm: NormRect
 )
 
+/**
+ * Compact 32x18 luminance fingerprint wrapper with structural value equality for [ScreenObservation].
+ */
+class LumaFingerprint(val cells: IntArray) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is LumaFingerprint) return false
+        return cells.contentEquals(other.cells)
+    }
+
+    override fun hashCode(): Int = cells.contentHashCode()
+}
+
 @Serializable
 data class ScreenObservation(
     val timestampMs: Long,
@@ -82,7 +96,9 @@ data class ScreenObservation(
     val elements: List<UiElement>,
     val textSnippets: List<TextSnippet>,
     val compactUiPrompt: String,
-    val somImageBase64: String? = null
+    val somImageBase64: String? = null,
+    val securityBlockedReason: String? = null,
+    @Transient val frameLumaFingerprint: LumaFingerprint? = null
 )
 
 @Serializable

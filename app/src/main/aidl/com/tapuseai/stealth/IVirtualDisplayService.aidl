@@ -15,4 +15,5 @@ interface IVirtualDisplayService {
     void setKeepAwake(boolean enabled) = 10;
     boolean keepDisplayAwake() = 11;
     int getDisplayGroupId() = 12;
+    String inspectDisplaySecurity() = 13;
 }

@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.tapuseai.brain.AgentRuntime
+import com.tapuseai.data.AgentSettings
 import com.tapuseai.data.ExecutionMode
 import com.tapuseai.data.SettingsRepository
 import com.tapuseai.data.VoiceLanguage
@@ -67,6 +68,7 @@ import com.tapuseai.service.AgentForegroundService
 import com.tapuseai.service.TapUseAccessibilityService
 import com.tapuseai.stealth.ShizukuBridge
 import com.tapuseai.ui.TapUseTheme
+import com.tapuseai.wake.DeepLinkRouter
 
 /**
  * Translucent bottom command bar that floats cleanly over any foreground app.
@@ -79,17 +81,50 @@ import com.tapuseai.ui.TapUseTheme
 class QuickAskActivity : ComponentActivity() {
 
     private val inputTextState = mutableStateOf("")
+    private val deepLinkNoticeState = mutableStateOf<String?>(null)
+    private var pendingVoiceAutoSubmit: Boolean = false
+    private var pendingVoiceContinueParked: Boolean = false
 
     private val voiceLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        val shouldAutoSubmit = pendingVoiceAutoSubmit
+        val shouldContinueParked = pendingVoiceContinueParked
+        pendingVoiceAutoSubmit = false
+        pendingVoiceContinueParked = false
+
         if (result.resultCode == Activity.RESULT_OK) {
             val spoken = result.data
                 ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                 ?.firstOrNull()
                 ?.trim()
             if (!spoken.isNullOrEmpty()) {
+                val latestSettings = SettingsRepository(this).load()
+                val hasKey = latestSettings.activeApiKey().isNotBlank()
+                val alreadyRunning = AgentRuntime.state.value.isRunning
+                if (shouldAutoSubmit && !alreadyRunning && hasKey && isDriverReady(latestSettings)) {
+                    val continueId = if (shouldContinueParked) {
+                        AgentRuntime.state.value.parkedStealthSessionId
+                    } else null
+                    AgentForegroundService.start(
+                        context = this@QuickAskActivity,
+                        goal = spoken,
+                        continueRunId = continueId
+                    )
+                    finish()
+                    return@registerForActivityResult
+                }
                 inputTextState.value = spoken
+                if (shouldAutoSubmit) {
+                    deepLinkNoticeState.value = when {
+                        alreadyRunning ->
+                            "Voice captured. Another background task is already running — stop it first before starting a new task."
+                        !hasKey ->
+                            "Voice captured. Configure your ${latestSettings.provider.displayName} API key in Settings first."
+                        else ->
+                            "Voice captured. Authorize Shizuku/Accessibility to run in background."
+                    }
+                }
             }
         }
     }
@@ -97,10 +132,20 @@ class QuickAskActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ShizukuBridge.init()
-        handleIncomingIntent(intent)
+
+        if (savedInstanceState != null) {
+            inputTextState.value = savedInstanceState.getString(STATE_INPUT_TEXT).orEmpty()
+            deepLinkNoticeState.value = savedInstanceState.getString(STATE_DEEP_LINK_NOTICE)
+            pendingVoiceAutoSubmit = savedInstanceState.getBoolean(STATE_VOICE_AUTO_SUBMIT, false)
+            pendingVoiceContinueParked = savedInstanceState.getBoolean(STATE_VOICE_CONTINUE_PARKED, false)
+        }
 
         val repo = SettingsRepository(this)
-        val settingsState = mutableStateOf(repo.load())
+        val initialSettings = repo.load()
+        if (savedInstanceState == null && handleIncomingIntent(intent, initialSettings)) {
+            return
+        }
+        val settingsState = mutableStateOf(initialSettings)
 
         setContent {
             TapUseTheme {
@@ -110,6 +155,7 @@ class QuickAskActivity : ComponentActivity() {
                 val shizukuStatus by ShizukuBridge.status.collectAsState()
                 val a11yConnected by TapUseAccessibilityService.isConnected.collectAsState()
                 val prompt by inputTextState
+                val deepLinkNotice by deepLinkNoticeState
 
                 val parkedRun = remember(history, uiState.parkedStealthSessionId) {
                     uiState.parkedStealthSessionId?.let { id -> history.firstOrNull { it.id == id } }
@@ -121,7 +167,11 @@ class QuickAskActivity : ComponentActivity() {
 
                 QuickAskOverlay(
                     prompt = prompt,
-                    onPromptChange = { inputTextState.value = it },
+                    onPromptChange = {
+                        inputTextState.value = it
+                        deepLinkNoticeState.value = null
+                    },
+                    deepLinkNotice = deepLinkNotice,
                     isStealth = isStealth,
                     driverReady = driverReady,
                     isRunning = uiState.isRunning,
@@ -138,7 +188,11 @@ class QuickAskActivity : ComponentActivity() {
                         repo.save(updated)
                         settingsState.value = updated
                     },
-                    onVoiceClick = { launchVoiceInput(settings.voiceLanguage) },
+                    onVoiceClick = {
+                        pendingVoiceAutoSubmit = false
+                        pendingVoiceContinueParked = false
+                        launchVoiceInput(settings.voiceLanguage)
+                    },
                     onSubmit = { goal ->
                         val clean = goal.trim()
                         if (clean.isNotEmpty()) {
@@ -167,17 +221,96 @@ class QuickAskActivity : ComponentActivity() {
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        handleIncomingIntent(intent)
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_INPUT_TEXT, inputTextState.value)
+        outState.putString(STATE_DEEP_LINK_NOTICE, deepLinkNoticeState.value)
+        outState.putBoolean(STATE_VOICE_AUTO_SUBMIT, pendingVoiceAutoSubmit)
+        outState.putBoolean(STATE_VOICE_CONTINUE_PARKED, pendingVoiceContinueParked)
     }
 
-    private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent, SettingsRepository(this).load())
+    }
+
+    /**
+     * Handles ACTION_SEND text shares and zero-battery `tapuseai://` wake deep links
+     * (`tapuseai://voice`, `tapuseai://run?preset=...`, `tapuseai://run?goal=...`, `tapuseai://ask`).
+     * Returns true if the Activity dispatched immediately and called [finish].
+     */
+    private fun handleIncomingIntent(intent: Intent?, settings: AgentSettings): Boolean {
+        if (intent == null) return false
+
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
             if (shared.isNotEmpty()) {
                 inputTextState.value = shared
             }
+            return false
+        }
+
+        val route = DeepLinkRouter.parse(intent.dataString) ?: return false
+        when (route) {
+            is DeepLinkRouter.Route.Voice -> {
+                deepLinkNoticeState.value = null
+                pendingVoiceAutoSubmit = route.autoSubmit
+                pendingVoiceContinueParked = route.continueParkedSession
+                launchVoiceInput(route.languageOverride ?: settings.voiceLanguage)
+                return false
+            }
+
+            is DeepLinkRouter.Route.Run -> {
+                val hasKey = settings.activeApiKey().isNotBlank()
+                val alreadyRunning = AgentRuntime.state.value.isRunning
+                if (route.autoSubmit && route.presetId != null && !alreadyRunning && hasKey && isDriverReady(settings)) {
+                    val continueId = if (route.continueParkedSession) {
+                        AgentRuntime.state.value.parkedStealthSessionId
+                    } else null
+                    AgentForegroundService.start(
+                        context = this,
+                        goal = route.goal,
+                        continueRunId = continueId
+                    )
+                    finish()
+                    return true
+                }
+                inputTextState.value = route.goal
+                deepLinkNoticeState.value = when {
+                    alreadyRunning ->
+                        "A background task is already running. Stop it first before launching '${route.presetId ?: "new task"}'."
+                    route.presetId == null ->
+                        "External goal loaded. Review the prompt and tap Send to execute."
+                    !hasKey ->
+                        "Preset loaded (${route.presetId}). Configure your ${settings.provider.displayName} API key in Settings first."
+                    !isDriverReady(settings) ->
+                        "Deep link loaded (${route.presetId}). Authorize Shizuku/Accessibility first."
+                    else ->
+                        "Preset loaded (${route.presetId}). Tap Send to run."
+                }
+                return false
+            }
+
+            is DeepLinkRouter.Route.Ask -> {
+                if (route.prefillText.isNotEmpty()) {
+                    inputTextState.value = route.prefillText
+                }
+                return false
+            }
+
+            is DeepLinkRouter.Route.Invalid -> {
+                deepLinkNoticeState.value = route.reason
+                return false
+            }
+        }
+    }
+
+    private fun isDriverReady(settings: AgentSettings): Boolean {
+        return if (settings.executionMode == ExecutionMode.STEALTH_VIRTUAL_DISPLAY) {
+            ShizukuBridge.refreshStatus().isReady
+        } else {
+            TapUseAccessibilityService.current() != null
         }
     }
 
@@ -195,7 +328,18 @@ class QuickAskActivity : ComponentActivity() {
                 if (lang == VoiceLanguage.ZH_EN) "请说出后台任务（支持中英混说）..." else "Tell TapUseAI what to run in background..."
             )
         }
-        runCatching { voiceLauncher.launch(voiceIntent) }
+        runCatching { voiceLauncher.launch(voiceIntent) }.onFailure {
+            pendingVoiceAutoSubmit = false
+            pendingVoiceContinueParked = false
+            deepLinkNoticeState.value = "Voice recognition unavailable on this device. Type your task below."
+        }
+    }
+
+    companion object {
+        private const val STATE_INPUT_TEXT = "state_input_text"
+        private const val STATE_DEEP_LINK_NOTICE = "state_deep_link_notice"
+        private const val STATE_VOICE_AUTO_SUBMIT = "state_voice_auto_submit"
+        private const val STATE_VOICE_CONTINUE_PARKED = "state_voice_continue_parked"
     }
 }
 
@@ -204,6 +348,7 @@ class QuickAskActivity : ComponentActivity() {
 private fun QuickAskOverlay(
     prompt: String,
     onPromptChange: (String) -> Unit,
+    deepLinkNotice: String?,
     isStealth: Boolean,
     driverReady: Boolean,
     isRunning: Boolean,
@@ -299,6 +444,13 @@ private fun QuickAskOverlay(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    if (!deepLinkNotice.isNullOrBlank()) {
+                        Text(
+                            text = deepLinkNotice,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF38BDF8)
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             onClick = onStop,
@@ -374,6 +526,14 @@ private fun QuickAskOverlay(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Run in background")
                         }
+                    }
+
+                    if (!deepLinkNotice.isNullOrBlank()) {
+                        Text(
+                            text = deepLinkNotice,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF38BDF8)
+                        )
                     }
 
                     if (!driverReady) {

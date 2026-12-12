@@ -11,4 +11,16 @@
             android:targetPackage="com.tapuseai"
             android:targetClass="com.tapuseai.QuickAskActivity" />
     </shortcut>
+    <shortcut
+        android:shortcutId="voice_ask_stealth"
+        android:enabled="true"
+        android:icon="@drawable/ic_quick_ask"
+        android:shortcutShortLabel="@string/shortcut_voice_ask_short"
+        android:shortcutLongLabel="@string/shortcut_voice_ask_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="tapuseai://voice"
+            android:targetPackage="com.tapuseai"
+            android:targetClass="com.tapuseai.QuickAskActivity" />
+    </shortcut>
 </shortcuts>

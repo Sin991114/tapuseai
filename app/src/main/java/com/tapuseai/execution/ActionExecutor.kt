@@ -16,10 +16,12 @@ import com.tapuseai.perception.FrameDiffUtils
 import com.tapuseai.perception.GameModeUtils
 import com.tapuseai.perception.OcrElementBuilder
 import com.tapuseai.perception.OnDeviceOcrEngine
+import com.tapuseai.perception.ScreenObserver
 import com.tapuseai.protocol.ActionResult
 import com.tapuseai.protocol.AgentAction
 import com.tapuseai.protocol.PixelRect
 import com.tapuseai.protocol.ScreenObservation
+import com.tapuseai.security.SensitiveAppPolicy
 import com.tapuseai.service.TapUseAccessibilityService
 import com.tapuseai.util.TextFormatter
 import kotlinx.coroutines.Dispatchers
@@ -71,7 +73,13 @@ class ActionExecutor(private val service: AccessibilityService) {
         preferAdjacentSplit: Boolean,
         onProgress: (String) -> Unit = {}
     ): ActionResult {
-        return when (action.type.lowercase()) {
+        val actionType = action.type.lowercase()
+        if (observation.securityBlockedReason != null &&
+            actionType in setOf("tap_element", "tap_xy", "type_text", "scroll", "wait_until")
+        ) {
+            return ActionResult(false, observation.securityBlockedReason)
+        }
+        return when (actionType) {
             "open_app" -> openApp(
                 query = action.app.orEmpty(),
                 adjacent = action.adjacent ?: preferAdjacentSplit
@@ -134,12 +142,19 @@ class ActionExecutor(private val service: AccessibilityService) {
         val startMs = System.currentTimeMillis()
         var baselineThumb: IntArray? = null
         if (watchChange) {
-            observer.captureBitmapForPolling()?.let { bmp ->
-                try {
-                    baselineThumb = FrameDiffUtils.extractLumaFingerprint(bmp)
-                } finally {
-                    bmp.recycle()
+            when (val initOutcome = observer.capturePollingFrame()) {
+                is ScreenObserver.PollingFrameOutcome.SecurityBlocked -> {
+                    return ActionResult(false, initOutcome.reason)
                 }
+                is ScreenObserver.PollingFrameOutcome.Frame -> {
+                    val bmp = initOutcome.bitmap
+                    try {
+                        baselineThumb = FrameDiffUtils.extractLumaFingerprint(bmp)
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+                ScreenObserver.PollingFrameOutcome.Unavailable -> Unit
             }
         }
 
@@ -156,26 +171,32 @@ class ActionExecutor(private val service: AccessibilityService) {
             polls++
             onProgress("0-token local wait: ${elapsedSec}s/${totalSec}s for [$targetHint] (check #$polls)")
 
-            val bmp = observer.captureBitmapForPolling()
-            if (bmp != null) {
-                try {
-                    if (targets.isNotEmpty()) {
-                        val texts = OnDeviceOcrEngine.extractTexts(bmp)
-                        val matched = OcrElementBuilder.matchesAnyTarget(texts, targets)
-                        if (matched != null) {
-                            return ActionResult(true, "Matched '$matched' after ${elapsedSec}s ($polls local checks, 0 tokens)")
-                        }
-                    }
-                    if (watchChange && baselineThumb != null) {
-                        val cur = FrameDiffUtils.extractLumaFingerprint(bmp)
-                        val ratio = FrameDiffUtils.computeChangedCellRatio(baselineThumb, cur)
-                        if (ratio >= 0.22f) {
-                            return ActionResult(true, "Screen changed (${(ratio * 100).toInt()}%) after ${elapsedSec}s ($polls local checks, 0 tokens)")
-                        }
-                    }
-                } finally {
-                    bmp.recycle()
+            when (val frameOutcome = observer.capturePollingFrame()) {
+                is ScreenObserver.PollingFrameOutcome.SecurityBlocked -> {
+                    return ActionResult(false, frameOutcome.reason)
                 }
+                is ScreenObserver.PollingFrameOutcome.Frame -> {
+                    val bmp = frameOutcome.bitmap
+                    try {
+                        if (targets.isNotEmpty()) {
+                            val texts = OnDeviceOcrEngine.extractTexts(bmp)
+                            val matched = OcrElementBuilder.matchesAnyTarget(texts, targets)
+                            if (matched != null) {
+                                return ActionResult(true, "Matched '$matched' after ${elapsedSec}s ($polls local checks, 0 tokens)")
+                            }
+                        }
+                        if (watchChange && baselineThumb != null) {
+                            val cur = FrameDiffUtils.extractLumaFingerprint(bmp)
+                            val ratio = FrameDiffUtils.computeChangedCellRatio(baselineThumb, cur)
+                            if (ratio >= 0.22f) {
+                                return ActionResult(true, "Screen changed (${(ratio * 100).toInt()}%) after ${elapsedSec}s ($polls local checks, 0 tokens)")
+                            }
+                        }
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+                ScreenObserver.PollingFrameOutcome.Unavailable -> Unit
             }
 
             if (elapsedMs >= timeoutMs) {
@@ -188,9 +209,15 @@ class ActionExecutor(private val service: AccessibilityService) {
     private suspend fun openApp(query: String, adjacent: Boolean): ActionResult {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return ActionResult(false, "open_app missing app name or package")
+        if (SensitiveAppPolicy.isSensitiveQuery(trimmed)) {
+            return ActionResult(false, SensitiveAppPolicy.blockedReasonForQuery(trimmed))
+        }
 
         val pkg = resolvePackageName(trimmed)
             ?: return ActionResult(false, "Could not find installed app matching '$trimmed'")
+        if (SensitiveAppPolicy.isSensitivePackage(pkg)) {
+            return ActionResult(false, SensitiveAppPolicy.blockedReasonForQuery(trimmed, pkg))
+        }
 
         val launchIntent = service.packageManager.getLaunchIntentForPackage(pkg)
             ?: return ActionResult(false, "No launchable Activity found for $pkg")
@@ -212,7 +239,9 @@ class ActionExecutor(private val service: AccessibilityService) {
     }
 
     fun resolveLaunchComponent(query: String): String? {
+        if (SensitiveAppPolicy.isSensitiveQuery(query)) return null
         val pkg = resolvePackageName(query) ?: return null
+        if (SensitiveAppPolicy.isSensitivePackage(pkg)) return null
         val launchIntent = service.packageManager.getLaunchIntentForPackage(pkg) ?: return null
         val comp = launchIntent.component ?: return pkg
         return "${comp.packageName}/${comp.className}"
@@ -231,9 +260,14 @@ class ActionExecutor(private val service: AccessibilityService) {
         }
 
         var targetNode: AccessibilityNodeInfo? = null
-        // 1. Focused input node on the virtual display
+        // 1. Focused input node on the virtual display (blocking sensitive packages & password fields)
         for (win in windows) {
             val root = win.root ?: continue
+            val pkg = root.packageName?.toString().orEmpty()
+            if (SensitiveAppPolicy.isSensitivePackage(pkg)) {
+                root.recycle()
+                return ActionResult(false, SensitiveAppPolicy.blockedReasonForPackage(pkg))
+            }
             val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             if (focused != null && focused.isEditable) {
                 root.recycle()
@@ -248,6 +282,11 @@ class ActionExecutor(private val service: AccessibilityService) {
         if (targetNode == null && expectedBounds != null) {
             for (win in windows) {
                 val root = win.root ?: continue
+                val pkg = root.packageName?.toString().orEmpty()
+                if (SensitiveAppPolicy.isSensitivePackage(pkg)) {
+                    root.recycle()
+                    return ActionResult(false, SensitiveAppPolicy.blockedReasonForPackage(pkg))
+                }
                 val found = findEditableByBounds(root, expectedBounds)
                 root.recycle()
                 if (found != null) {
@@ -259,6 +298,9 @@ class ActionExecutor(private val service: AccessibilityService) {
 
         if (targetNode != null) {
             try {
+                if (targetNode.isPassword) {
+                    return ActionResult(false, "BLOCKED_SECURITY_GATE: Refused to automate password input field on virtual display #$displayId.")
+                }
                 targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                 val existing = targetNode.text?.toString().orEmpty()
                 val finalPayload = if (replace || existing.isEmpty()) text else "$existing\n$text"
@@ -361,6 +403,13 @@ class ActionExecutor(private val service: AccessibilityService) {
 
         if (targetNode != null) {
             try {
+                val nodePkg = targetNode.packageName?.toString().orEmpty()
+                if (SensitiveAppPolicy.isSensitivePackage(nodePkg)) {
+                    return ActionResult(false, SensitiveAppPolicy.blockedReasonForPackage(nodePkg))
+                }
+                if (targetNode.isPassword) {
+                    return ActionResult(false, "BLOCKED_SECURITY_GATE: Refused to automate password input field.")
+                }
                 targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                 val existing = targetNode.text?.toString().orEmpty()
                 val finalPayload = if (replace || existing.isEmpty()) text else "$existing\n$text"
@@ -395,11 +444,11 @@ class ActionExecutor(private val service: AccessibilityService) {
     private fun findTargetEditableNode(expectedBounds: PixelRect?): AccessibilityNodeInfo? {
         val windows = service.windows ?: emptyList()
 
-        // 1. Check currently input-focused node in non-TapUseAI windows
+        // 1. Check currently input-focused node in non-TapUseAI, non-sensitive windows
         for (win in windows) {
             val root = win.root ?: continue
             val pkg = root.packageName?.toString().orEmpty()
-            if (pkg == "com.tapuseai") {
+            if (pkg == "com.tapuseai" || SensitiveAppPolicy.isSensitivePackage(pkg)) {
                 root.recycle()
                 continue
             }
@@ -417,7 +466,7 @@ class ActionExecutor(private val service: AccessibilityService) {
             for (win in windows) {
                 val root = win.root ?: continue
                 val pkg = root.packageName?.toString().orEmpty()
-                if (pkg == "com.tapuseai") {
+                if (pkg == "com.tapuseai" || SensitiveAppPolicy.isSensitivePackage(pkg)) {
                     root.recycle()
                     continue
                 }

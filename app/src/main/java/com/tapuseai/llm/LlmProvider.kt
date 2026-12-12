@@ -2,6 +2,7 @@ package com.tapuseai.llm
 
 import com.tapuseai.protocol.AgentDecision
 import com.tapuseai.protocol.ScreenObservation
+import com.tapuseai.security.OtpRedactor
 import kotlinx.serialization.json.Json
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -16,7 +17,8 @@ data class LlmTurnRequest(
     val history: List<String>,
     val userReply: String? = null,
     val sessionContext: String? = null,
-    val isGameMode: Boolean = false
+    val isGameMode: Boolean = false,
+    val guardAlert: String? = null
 )
 
 data class LlmTurnResult(
@@ -124,6 +126,12 @@ object AgentPrompts {
     }
 
     fun buildUserPrompt(req: LlmTurnRequest): String {
+        // Defense-in-depth hard code gate: refuse to construct any outbound LLM prompt
+        // for a security-blocked (sensitive package / FLAG_SECURE) screen observation.
+        val blocked = req.observation.securityBlockedReason
+        if (!blocked.isNullOrBlank()) {
+            throw SecurityException("Refused outbound LLM prompt on security-blocked observation: $blocked")
+        }
         val nowStr = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm (EEEE)", Locale.ENGLISH))
         val sb = StringBuilder()
         sb.appendLine("USER_GOAL: ${req.goal}")
@@ -154,11 +162,17 @@ object AgentPrompts {
             req.history.takeLast(maxHist).forEach { sb.appendLine("  - $it") }
         }
 
+        if (!req.guardAlert.isNullOrBlank()) {
+            sb.appendLine()
+            sb.appendLine("RUNTIME_GUARD_ALERT (MANDATORY — MUST OBEY):")
+            sb.appendLine(req.guardAlert)
+        }
+
         sb.appendLine()
         sb.appendLine(req.observation.compactUiPrompt)
         sb.appendLine()
         sb.appendLine("Return ONLY valid JSON.")
-        return sb.toString()
+        return OtpRedactor.redactText(sb.toString())
     }
 }
 

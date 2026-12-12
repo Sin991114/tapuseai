@@ -19,6 +19,8 @@ import android.view.InputEvent
 import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.annotation.Keep
+import com.tapuseai.security.DisplayWindowSecurityParser
+import com.tapuseai.security.SensitiveAppPolicy
 import java.io.ByteArrayOutputStream
 import java.io.InputStreamReader
 import kotlin.math.min
@@ -64,6 +66,12 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
 
     @Volatile
     private var lastFrameDecodeAtMs: Long = 0L
+
+    @Volatile
+    private var cachedSecuritySnapshot: DisplayWindowSecurityParser.DisplaySecuritySnapshot? = null
+
+    @Volatile
+    private var lastSecurityCheckAtMs: Long = 0L
 
     private val inputManagerReflection by lazy { InputInjector() }
     private val powerKeeper by lazy { DisplayPowerKeeper() }
@@ -312,11 +320,48 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         latestFrame?.recycle()
         latestFrame = null
         lastFrameDecodeAtMs = 0L
+        cachedSecuritySnapshot = null
+        lastSecurityCheckAtMs = 0L
         displayGroupId = -1
         wakeStatus = "idle"
     }
 
+    override fun inspectDisplaySecurity(): String {
+        val snapshot = queryDisplaySecurity(forceRefresh = true)
+        return snapshot.encode()
+    }
+
+    private fun queryDisplaySecurity(forceRefresh: Boolean): DisplayWindowSecurityParser.DisplaySecuritySnapshot {
+        val id = getDisplayId()
+        if (id <= 0) {
+            return DisplayWindowSecurityParser.DisplaySecuritySnapshot(displayId = id)
+        }
+        val now = SystemClock.uptimeMillis()
+        val cached = cachedSecuritySnapshot
+        if (!forceRefresh && cached != null && cached.displayId == id && (now - lastSecurityCheckAtMs) < SECURITY_CACHE_TTL_MS) {
+            return cached
+        }
+        val dump = execCommand(arrayOf("dumpsys", "window", "windows"))
+        val snapshot = if (dump.startsWith("ERROR")) {
+            Log.w(TAG, "dumpsys window windows unavailable: ${dump.take(120)}")
+            DisplayWindowSecurityParser.DisplaySecuritySnapshot(displayId = id)
+        } else {
+            DisplayWindowSecurityParser.parseDumpsysWindows(dump, id)
+        }
+        cachedSecuritySnapshot = snapshot
+        lastSecurityCheckAtMs = now
+        return snapshot
+    }
+
     override fun captureJpeg(maxLongEdge: Int, quality: Int): ByteArray? {
+        // Code-layer hard security gate: NEVER capture or return pixels if FLAG_SECURE
+        // or a sensitive banking/government/vault package is visible on this virtual display.
+        val security = queryDisplaySecurity(forceRefresh = false)
+        if (security.isBlocked) {
+            Log.w(TAG, "captureJpeg blocked by security gate: ${security.blockedReason()}")
+            return null
+        }
+
         val frameCopy: Bitmap = synchronized(lock) {
             val src = latestFrame ?: return null
             if (src.isRecycled) return null
@@ -349,6 +394,11 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         if (id <= 0) return "ERROR: VirtualDisplay not active"
         val safeComp = componentName.trim()
         if (safeComp.isEmpty()) return "ERROR: Empty component"
+        if (SensitiveAppPolicy.isSensitiveComponent(safeComp)) {
+            Log.w(TAG, "launchComponent blocked sensitive package: $safeComp")
+            return "ERROR: ${SensitiveAppPolicy.blockedReasonForQuery(safeComp)}"
+        }
+        cachedSecuritySnapshot = null
         if (keepAwakeEnabled) keepDisplayAwake()
 
         // Launch strictly inside our hidden virtual display (never touches physical main screen)
@@ -370,6 +420,7 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
     override fun tap(x: Float, y: Float): Boolean {
         val id = getDisplayId()
         if (id <= 0) return false
+        cachedSecuritySnapshot = null
         if (keepAwakeEnabled) keepDisplayAwake()
         if (inputManagerReflection.tap(id, x, y)) return true
         val out = execCommand(arrayOf("input", "-d", id.toString(), "tap", x.toInt().toString(), y.toInt().toString()))
@@ -379,6 +430,7 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
     override fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Int): Boolean {
         val id = getDisplayId()
         if (id <= 0) return false
+        cachedSecuritySnapshot = null
         if (keepAwakeEnabled) keepDisplayAwake()
         if (inputManagerReflection.swipe(id, x1, y1, x2, y2, durationMs)) return true
         val out = execCommand(
@@ -395,6 +447,7 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
     override fun sendKeyEvent(keyCode: Int): Boolean {
         val id = getDisplayId()
         if (id <= 0) return false
+        cachedSecuritySnapshot = null
         if (keepAwakeEnabled) keepDisplayAwake()
         if (inputManagerReflection.keyEvent(id, keyCode)) return true
         val out = execCommand(arrayOf("input", "-d", id.toString(), "keyevent", keyCode.toString()))
@@ -711,5 +764,6 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         private const val DISPLAY_IME_POLICY_HIDE = 2
         private const val FRAME_DECODE_INTERVAL_MS = 320L
         private const val KEEP_AWAKE_HEARTBEAT_MS = 12_000L
+        private const val SECURITY_CACHE_TTL_MS = 150L
     }
 }

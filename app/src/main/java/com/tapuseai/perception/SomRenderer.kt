@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.Base64
+import com.tapuseai.protocol.PixelRect
 import com.tapuseai.protocol.UiElement
 import java.io.ByteArrayOutputStream
 import kotlin.math.min
@@ -22,7 +23,8 @@ object SomRenderer {
         maxLongEdge: Int = 1080,
         jpegQuality: Int = 76,
         coordWidthPx: Int = sourceBitmap.width,
-        coordHeightPx: Int = sourceBitmap.height
+        coordHeightPx: Int = sourceBitmap.height,
+        redactionRects: List<PixelRect> = emptyList()
     ): String {
         val origW = sourceBitmap.width.coerceAtLeast(1)
         val origH = sourceBitmap.height.coerceAtLeast(1)
@@ -55,6 +57,7 @@ object SomRenderer {
         }
 
         val canvas = Canvas(working)
+        drawRedactionMasks(canvas, redactionRects, scaleX, scaleY)
         val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 2.5f
@@ -122,13 +125,18 @@ object SomRenderer {
     fun renderWithCoordinateGrid(
         sourceBitmap: Bitmap,
         maxLongEdge: Int = 1280,
-        jpegQuality: Int = 82
+        jpegQuality: Int = 82,
+        coordWidthPx: Int = sourceBitmap.width,
+        coordHeightPx: Int = sourceBitmap.height,
+        redactionRects: List<PixelRect> = emptyList()
     ): String {
         val origW = sourceBitmap.width.coerceAtLeast(1)
         val origH = sourceBitmap.height.coerceAtLeast(1)
         val scale = min(1f, maxLongEdge.toFloat() / maxOf(origW, origH).toFloat())
         val outW = (origW * scale).toInt().coerceAtLeast(1)
         val outH = (origH * scale).toInt().coerceAtLeast(1)
+        val scaleX = outW.toFloat() / coordWidthPx.coerceAtLeast(1).toFloat()
+        val scaleY = outH.toFloat() / coordHeightPx.coerceAtLeast(1).toFloat()
 
         val softwareCopy = if (sourceBitmap.config == Bitmap.Config.HARDWARE) {
             sourceBitmap.copy(Bitmap.Config.ARGB_8888, false)
@@ -153,6 +161,7 @@ object SomRenderer {
         }
 
         val canvas = Canvas(working)
+        drawRedactionMasks(canvas, redactionRects, scaleX, scaleY)
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             color = Color.argb(72, 34, 211, 238)
@@ -232,13 +241,17 @@ object SomRenderer {
         maxLongEdge: Int = GameModeUtils.GAME_LLM_MAX_LONG_EDGE,
         jpegQuality: Int = GameModeUtils.GAME_LLM_JPEG_QUALITY,
         coordWidthPx: Int = sourceBitmap.width,
-        coordHeightPx: Int = sourceBitmap.height
+        coordHeightPx: Int = sourceBitmap.height,
+        redactionRects: List<PixelRect> = emptyList()
     ): String {
         if (ocrElements.isEmpty()) {
             return renderWithCoordinateGrid(
                 sourceBitmap = sourceBitmap,
                 maxLongEdge = maxLongEdge,
-                jpegQuality = jpegQuality
+                jpegQuality = jpegQuality,
+                coordWidthPx = coordWidthPx,
+                coordHeightPx = coordHeightPx,
+                redactionRects = redactionRects
             )
         }
 
@@ -272,6 +285,7 @@ object SomRenderer {
         }
 
         val canvas = Canvas(working)
+        drawRedactionMasks(canvas, redactionRects, scaleX, scaleY)
 
         // 1. Subtle coordinate ruler grid (lighter alpha so OCR tags remain clean)
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -352,5 +366,39 @@ object SomRenderer {
         working.compress(Bitmap.CompressFormat.JPEG, jpegQuality, baos)
         working.recycle()
         return Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+    }
+
+    /**
+     * Paints opaque privacy masks over OTP / password bounding boxes before JPEG encoding
+     * so sensitive digits never leave the device inside screenshot pixels.
+     */
+    private fun drawRedactionMasks(
+        canvas: Canvas,
+        redactionRects: List<PixelRect>,
+        scaleX: Float,
+        scaleY: Float
+    ) {
+        if (redactionRects.isEmpty()) return
+        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.BLACK
+        }
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 16f
+            isFakeBoldText = true
+            textAlign = Paint.Align.CENTER
+        }
+        for (r in redactionRects) {
+            if (r.isEmpty) continue
+            val left = (r.left * scaleX - 4f).coerceAtLeast(0f)
+            val top = (r.top * scaleY - 4f).coerceAtLeast(0f)
+            val right = r.right * scaleX + 4f
+            val bottom = r.bottom * scaleY + 4f
+            canvas.drawRect(left, top, right, bottom, maskPaint)
+            if ((right - left) >= 80f && (bottom - top) >= 20f) {
+                canvas.drawText("[REDACTED]", (left + right) / 2f, (top + bottom) / 2f + 5f, labelPaint)
+            }
+        }
     }
 }
