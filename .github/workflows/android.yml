@@ -53,9 +53,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          cp app/build/outputs/apk/debug/app-debug.apk "TapUseAI-${TAG}.apk"
+          ASSET="TapUseAI-${TAG}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$ASSET"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "TapUseAI-${TAG}.apk" --clobber
+            if gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq "$ASSET"; then
+              echo "Release $TAG already has $ASSET attached; skipping upload to preserve consistent signing key."
+            else
+              gh release upload "$TAG" "$ASSET"
+            fi
           else
-            gh release create "$TAG" "TapUseAI-${TAG}.apk" --title "TapUseAI ${TAG}" --generate-notes
+            gh release create "$TAG" "$ASSET" --title "TapUseAI ${TAG}" --generate-notes
           fi
