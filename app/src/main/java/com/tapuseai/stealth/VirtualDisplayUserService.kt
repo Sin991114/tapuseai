@@ -27,7 +27,7 @@ import kotlin.math.min
 import kotlin.system.exitProcess
 
 /**
- * Shizuku UserService running with shell (uid=2000) privileges.
+ * Shell UserService running with shell (uid=2000) privileges.
  * Creates an isolated hidden VirtualDisplay so TapUseAI can operate apps
  * in the background without ever hijacking the user's physical display.
  */
@@ -105,7 +105,7 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
 
             val baseCtx = appContext ?: resolveSystemContext()
                 ?: throw IllegalStateException("Unable to obtain Context in UserService")
-            // CRITICAL on Android 13-16: Shizuku UserService runs as uid=2000 (com.android.shell),
+            // CRITICAL on Android 13-16: Shell UserService runs as uid=2000 (com.android.shell),
             // so DisplayManager requires the Context's packageName to match the caller UID ("com.android.shell").
             val ctx = if (Process.myUid() == Process.SHELL_UID) {
                 runCatching {

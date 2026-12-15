@@ -67,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,8 +92,11 @@ import com.tapuseai.data.SessionTurn
 import com.tapuseai.data.TaskRunRecord
 import com.tapuseai.data.TaskRunStatus
 import com.tapuseai.data.VoiceLanguage
-import com.tapuseai.stealth.ShizukuStatus
+import com.tapuseai.stealth.ShellServiceBridge
+import com.tapuseai.stealth.StealthConnectionState
+import com.tapuseai.stealth.StealthDaemonStatus
 import com.tapuseai.util.TextFormatter
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -138,7 +142,7 @@ fun ConsoleScreen(
     selectedRunId: String?,
     settings: AgentSettings,
     accessibilityConnected: Boolean,
-    shizukuStatus: ShizukuStatus,
+    stealthStatus: StealthDaemonStatus,
     composerText: String,
     onComposerChange: (String) -> Unit,
     onCycleVoiceLanguage: () -> Unit,
@@ -152,7 +156,11 @@ fun ConsoleScreen(
     onOpenSettings: () -> Unit
 ) {
     val isStealthConfigured = settings.executionMode == ExecutionMode.STEALTH_VIRTUAL_DISPLAY
-    val driverReady = if (isStealthConfigured) shizukuStatus.isReady else accessibilityConnected
+    val driverReady = if (isStealthConfigured) {
+        stealthStatus.isReady || ShellServiceBridge.canAttemptFastRebind()
+    } else {
+        accessibilityConnected
+    }
     var showVisionPreview by remember { mutableStateOf(true) }
     var showCompactHistory by remember { mutableStateOf(false) }
 
@@ -191,6 +199,7 @@ fun ConsoleScreen(
                     uiState = uiState,
                     selectedRun = selectedRun,
                     settings = settings,
+                    stealthStatus = stealthStatus,
                     driverReady = driverReady,
                     showVisionPreview = showVisionPreview,
                     isWide = true,
@@ -265,6 +274,7 @@ fun ConsoleScreen(
                     uiState = uiState,
                     selectedRun = selectedRun,
                     settings = settings,
+                    stealthStatus = stealthStatus,
                     driverReady = driverReady,
                     showVisionPreview = showVisionPreview,
                     isWide = false,
@@ -476,6 +486,7 @@ private fun MainStage(
     uiState: AgentUiState,
     selectedRun: TaskRunRecord?,
     settings: AgentSettings,
+    stealthStatus: StealthDaemonStatus,
     driverReady: Boolean,
     showVisionPreview: Boolean,
     isWide: Boolean,
@@ -545,14 +556,44 @@ private fun MainStage(
                 }
 
                 // Mode & Status Pill
-                val pillBg = if (driverReady) {
-                    if (isStealth) TapUseColors.EmeraldSoft else TapUseColors.SkySoft
-                } else TapUseColors.AmberSoft
-                val pillFg = if (driverReady) {
-                    if (isStealth) TapUseColors.Emerald else TapUseColors.Sky
-                } else TapUseColors.Amber
+                val (pillBg, pillFg, pillLabel) = if (isStealth) {
+                    when {
+                        stealthStatus.isReady && uiState.isRunning && uiState.virtualDisplayId > 0 ->
+                            Triple(TapUseColors.EmeraldSoft, TapUseColors.Emerald, "Stealth #${uiState.virtualDisplayId}")
+                        stealthStatus.isReady && uiState.parkedStealthSessionId != null && uiState.virtualDisplayId > 0 ->
+                            Triple(TapUseColors.EmeraldSoft, TapUseColors.Emerald, "Stealth #${uiState.virtualDisplayId} Live")
+                        stealthStatus.isReady || stealthStatus.connectionState == StealthConnectionState.ACTIVE ->
+                            Triple(TapUseColors.EmeraldSoft, TapUseColors.Emerald, "Stealth uid=2000")
+                        stealthStatus.connectionState == StealthConnectionState.CONNECTING ->
+                            Triple(TapUseColors.SkySoft, TapUseColors.Sky, "Connecting...")
+                        stealthStatus.connectionState == StealthConnectionState.PAIRED_NEEDS_REACTIVATION ->
+                            Triple(TapUseColors.AmberSoft, TapUseColors.Amber, "Tap Reactivate (重新激活)")
+                        else ->
+                            Triple(TapUseColors.AmberSoft, TapUseColors.Amber, "Pair Wireless ADB")
+                    }
+                } else {
+                    if (driverReady) {
+                        Triple(TapUseColors.SkySoft, TapUseColors.Sky, "Standard")
+                    } else {
+                        Triple(TapUseColors.AmberSoft, TapUseColors.Amber, "A11y Off")
+                    }
+                }
 
+                val context = LocalContext.current
+                val pillScope = rememberCoroutineScope()
                 Surface(
+                    onClick = {
+                        if (isStealth && stealthStatus.connectionState == StealthConnectionState.PAIRED_NEEDS_REACTIVATION) {
+                            pillScope.launch {
+                                val res = ShellServiceBridge.reactivateOverWifi(context)
+                                if (res.isFailure) {
+                                    onOpenSettings()
+                                }
+                            }
+                        } else {
+                            onOpenSettings()
+                        }
+                    },
                     color = pillBg,
                     shape = RoundedCornerShape(999.dp),
                     border = BorderStroke(1.dp, pillFg.copy(alpha = 0.3f))
@@ -564,13 +605,7 @@ private fun MainStage(
                         Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(pillFg))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = when {
-                                !driverReady -> if (isStealth) "Shizuku Off" else "A11y Off"
-                                isStealth && uiState.isRunning && uiState.virtualDisplayId > 0 -> "Stealth #${uiState.virtualDisplayId}"
-                                isStealth && uiState.parkedStealthSessionId != null && uiState.virtualDisplayId > 0 -> "Stealth #${uiState.virtualDisplayId} Live"
-                                isStealth -> "Stealth Ready"
-                                else -> "Standard"
-                            },
+                            text = pillLabel,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = pillFg
@@ -618,6 +653,7 @@ private fun MainStage(
             if (selectedRun == null) {
                 EmptyHomeHero(
                     isStealth = isStealth,
+                    stealthStatus = stealthStatus,
                     driverReady = driverReady,
                     onPickStarter = { prompt -> onRunGoal(prompt, null) },
                     onOpenSettings = onOpenSettings
@@ -677,10 +713,13 @@ private fun MainStage(
 @Composable
 private fun EmptyHomeHero(
     isStealth: Boolean,
+    stealthStatus: StealthDaemonStatus,
     driverReady: Boolean,
     onPickStarter: (String) -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 28.dp),
@@ -729,11 +768,26 @@ private fun EmptyHomeHero(
 
         if (!driverReady) {
             item {
+                val isConnecting = isStealth && stealthStatus.connectionState == StealthConnectionState.CONNECTING
+                val needsReactivation = isStealth && stealthStatus.connectionState == StealthConnectionState.PAIRED_NEEDS_REACTIVATION
+                val bannerBg = if (isConnecting) TapUseColors.SkySoft else TapUseColors.AmberSoft
+                val bannerFg = if (isConnecting) TapUseColors.Sky else TapUseColors.Amber
                 Surface(
-                    onClick = onOpenSettings,
-                    color = TapUseColors.AmberSoft,
+                    onClick = {
+                        if (needsReactivation) {
+                            scope.launch {
+                                val res = ShellServiceBridge.reactivateOverWifi(context)
+                                if (res.isFailure) {
+                                    onOpenSettings()
+                                }
+                            }
+                        } else {
+                            onOpenSettings()
+                        }
+                    },
+                    color = bannerBg,
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, TapUseColors.Amber.copy(alpha = 0.4f)),
+                    border = BorderStroke(1.dp, bannerFg.copy(alpha = 0.4f)),
                     modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth()
                 ) {
                     Row(
@@ -741,17 +795,33 @@ private fun EmptyHomeHero(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = when {
+                                    !isStealth -> "Accessibility driver OFF — tap to enable in Settings"
+                                    isConnecting -> "Connecting Wireless Debugging (uid=2000)..."
+                                    needsReactivation -> "Tap Reactivate (重新激活) to restore uid=2000 over Wi-Fi"
+                                    else -> "Pair Wireless ADB in Settings to enable Stealth uid=2000 mode"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = bannerFg
+                            )
+                            val err = stealthStatus.lastError
+                            if (isStealth && !err.isNullOrBlank()) {
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TapUseColors.TextSecondary
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
                         Text(
-                            text = if (isStealth) {
-                                "Shizuku not ready — tap to authorize Stealth mode"
-                            } else {
-                                "Accessibility driver OFF — tap to enable in Settings"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = TapUseColors.Amber,
-                            modifier = Modifier.weight(1f)
+                            text = if (needsReactivation) "Reactivate →" else "Settings →",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = bannerFg
                         )
-                        Text("Settings →", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = TapUseColors.Amber)
                     }
                 }
             }

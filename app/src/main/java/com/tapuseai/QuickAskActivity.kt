@@ -66,7 +66,7 @@ import com.tapuseai.data.SettingsRepository
 import com.tapuseai.data.VoiceLanguage
 import com.tapuseai.service.AgentForegroundService
 import com.tapuseai.service.TapUseAccessibilityService
-import com.tapuseai.stealth.ShizukuBridge
+import com.tapuseai.stealth.ShellServiceBridge
 import com.tapuseai.ui.TapUseTheme
 import com.tapuseai.wake.DeepLinkRouter
 
@@ -122,7 +122,7 @@ class QuickAskActivity : ComponentActivity() {
                         !hasKey ->
                             "Voice captured. Configure your ${latestSettings.provider.displayName} API key in Settings first."
                         else ->
-                            "Voice captured. Authorize Shizuku/Accessibility to run in background."
+                            "Voice captured. Pair or Reactivate (重新激活) Wireless Debugging / enable Accessibility in Settings first."
                     }
                 }
             }
@@ -131,7 +131,7 @@ class QuickAskActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ShizukuBridge.init()
+        ShellServiceBridge.init(this)
 
         if (savedInstanceState != null) {
             inputTextState.value = savedInstanceState.getString(STATE_INPUT_TEXT).orEmpty()
@@ -152,7 +152,7 @@ class QuickAskActivity : ComponentActivity() {
                 val settings by settingsState
                 val uiState by AgentRuntime.state.collectAsState()
                 val history by AgentRuntime.history.collectAsState()
-                val shizukuStatus by ShizukuBridge.status.collectAsState()
+                val stealthStatus by ShellServiceBridge.status.collectAsState()
                 val a11yConnected by TapUseAccessibilityService.isConnected.collectAsState()
                 val prompt by inputTextState
                 val deepLinkNotice by deepLinkNoticeState
@@ -163,7 +163,11 @@ class QuickAskActivity : ComponentActivity() {
                 var continueParked by remember(parkedRun?.id) { mutableStateOf(parkedRun != null) }
 
                 val isStealth = settings.executionMode == ExecutionMode.STEALTH_VIRTUAL_DISPLAY
-                val driverReady = if (isStealth) shizukuStatus.isReady else a11yConnected
+                val driverReady = if (isStealth) {
+                    stealthStatus.isReady || ShellServiceBridge.canAttemptFastRebind()
+                } else {
+                    a11yConnected
+                }
 
                 QuickAskOverlay(
                     prompt = prompt,
@@ -285,7 +289,7 @@ class QuickAskActivity : ComponentActivity() {
                     !hasKey ->
                         "Preset loaded (${route.presetId}). Configure your ${settings.provider.displayName} API key in Settings first."
                     !isDriverReady(settings) ->
-                        "Deep link loaded (${route.presetId}). Authorize Shizuku/Accessibility first."
+                        "Deep link loaded (${route.presetId}). Pair or Reactivate (重新激活) Wireless Debugging / enable Accessibility first."
                     else ->
                         "Preset loaded (${route.presetId}). Tap Send to run."
                 }
@@ -308,7 +312,8 @@ class QuickAskActivity : ComponentActivity() {
 
     private fun isDriverReady(settings: AgentSettings): Boolean {
         return if (settings.executionMode == ExecutionMode.STEALTH_VIRTUAL_DISPLAY) {
-            ShizukuBridge.refreshStatus().isReady
+            ShellServiceBridge.ensureInitialized(this)
+            ShellServiceBridge.refreshStatus().isReady || ShellServiceBridge.canAttemptFastRebind()
         } else {
             TapUseAccessibilityService.current() != null
         }
@@ -538,7 +543,11 @@ private fun QuickAskOverlay(
 
                     if (!driverReady) {
                         Text(
-                            text = "Open full TapUseAI settings to authorize Shizuku / Accessibility first.",
+                            text = if (isStealth) {
+                                "Open full TapUseAI settings to Pair or Reactivate (重新激活) Wireless Debugging first."
+                            } else {
+                                "Open full TapUseAI settings to enable Accessibility Driver first."
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFFFBBF24)
                         )

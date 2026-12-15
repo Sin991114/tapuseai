@@ -14,7 +14,7 @@ enum class ProviderType(val displayName: String) {
 
 enum class ExecutionMode(val displayName: String, val subtitle: String) {
     STANDARD("Standard Screen", "Accessibility only — uses main or split screen"),
-    STEALTH_VIRTUAL_DISPLAY("Stealth Background", "Shizuku VirtualDisplay — never hijacks your screen")
+    STEALTH_VIRTUAL_DISPLAY("Stealth Background", "Built-in Wireless ADB VirtualDisplay (uid=2000) — never hijacks your screen")
 }
 
 enum class VoiceLanguage(val label: String, val primaryTag: String, val extraTags: Array<String>) {

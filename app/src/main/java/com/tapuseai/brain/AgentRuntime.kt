@@ -20,7 +20,8 @@ import com.tapuseai.protocol.ActionResult
 import com.tapuseai.protocol.AgentAction
 import com.tapuseai.protocol.ScreenObservation
 import com.tapuseai.service.TapUseAccessibilityService
-import com.tapuseai.stealth.ShizukuBridge
+import com.tapuseai.stealth.ShellServiceBridge
+import com.tapuseai.stealth.StealthConnectionState
 import com.tapuseai.stealth.VirtualDisplayDriver
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -84,6 +85,7 @@ object AgentRuntime {
     val selectedRunId: StateFlow<String?> = _selectedRunId.asStateFlow()
 
     fun init(context: Context) {
+        ShellServiceBridge.ensureInitialized(context)
         if (historyRepo != null) return
         val repo = TaskHistoryRepository(context.applicationContext)
         historyRepo = repo
@@ -147,9 +149,23 @@ object AgentRuntime {
             return
         }
 
-        if (wantsStealth && !ShizukuBridge.refreshStatus().isReady) {
-            recordImmediateError(trimmedGoal, settings, "Shizuku is not active/authorized. Open Settings to grant Shizuku or switch to Standard mode.")
-            return
+        if (wantsStealth) {
+            val stealthStatus = ShellServiceBridge.refreshStatus()
+            if (!stealthStatus.isReady && !ShellServiceBridge.canAttemptFastRebind()) {
+                val msg = when (stealthStatus.connectionState) {
+                    StealthConnectionState.UNPAIRED ->
+                        "Wireless Debugging is not paired. Open Settings to pair TapUseAI or switch to Standard mode."
+                    StealthConnectionState.PAIRED_NEEDS_REACTIVATION ->
+                        "Stealth uid=2000 daemon needs activation. Open Settings and tap Reactivate (重新激活), or switch to Standard mode."
+                    StealthConnectionState.ERROR ->
+                        stealthStatus.lastError?.takeIf { it.isNotBlank() }
+                            ?: "Wireless Debugging error. Open Settings and tap Reactivate (重新激活)."
+                    StealthConnectionState.CONNECTING, StealthConnectionState.ACTIVE ->
+                        "Stealth uid=2000 service is not ready yet. Open Settings to Reactivate (重新激活) or switch to Standard mode."
+                }
+                recordImmediateError(trimmedGoal, settings, msg)
+                return
+            }
         }
 
         val provider = buildProvider(settings)
@@ -271,9 +287,12 @@ object AgentRuntime {
                     }
                     existingDriver
                 } else {
-                    val svc = ShizukuBridge.ensureConnectedService()
+                    val svc = ShellServiceBridge.ensureConnectedService(context.applicationContext)
                     if (svc == null) {
-                        failCurrentRun("Could not bind Shizuku VirtualDisplayUserService. Verify Shizuku is running.")
+                        val latestStatus = ShellServiceBridge.refreshStatus()
+                        val errMsg = latestStatus.lastError?.takeIf { it.isNotBlank() }
+                            ?: "Could not bind Stealth uid=2000 VirtualDisplayUserService. Open Settings and tap Reactivate (重新激活)."
+                        failCurrentRun(errMsg)
                         return@launch
                     }
                     val stealth = VirtualDisplayDriver(

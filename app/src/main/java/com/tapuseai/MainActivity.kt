@@ -27,7 +27,7 @@ import com.tapuseai.data.VoiceLanguage
 import com.tapuseai.notification.NotificationTriageService
 import com.tapuseai.service.AgentForegroundService
 import com.tapuseai.service.TapUseAccessibilityService
-import com.tapuseai.stealth.ShizukuBridge
+import com.tapuseai.stealth.ShellServiceBridge
 import com.tapuseai.telegram.TelegramGatewayService
 import com.tapuseai.ui.ConsoleScreen
 import com.tapuseai.ui.SettingsScreen
@@ -59,7 +59,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AgentRuntime.init(this)
-        ShizukuBridge.init()
+        ShellServiceBridge.init(this)
         notifAccessState.value = NotificationTriageService.isNotificationAccessGranted(this)
         TelegramGatewayService.syncWithSettings(this)
 
@@ -82,7 +82,7 @@ class MainActivity : ComponentActivity() {
                 val history by AgentRuntime.history.collectAsState()
                 val selectedRunId by AgentRuntime.selectedRunId.collectAsState()
                 val accessibilityConnected by TapUseAccessibilityService.isConnected.collectAsState()
-                val shizukuStatus by ShizukuBridge.status.collectAsState()
+                val stealthStatus by ShellServiceBridge.status.collectAsState()
                 val notificationListenerConnected by NotificationTriageService.isConnected.collectAsState()
                 val notificationAccessGranted = notificationListenerConnected || notifAccessState.value
                 val telegramStatus by TelegramGatewayService.status.collectAsState()
@@ -98,7 +98,7 @@ class MainActivity : ComponentActivity() {
                         SettingsScreen(
                             initialSettings = settings,
                             accessibilityConnected = accessibilityConnected,
-                            shizukuStatus = shizukuStatus,
+                            stealthStatus = stealthStatus,
                             notificationAccessGranted = notificationAccessGranted,
                             telegramStatus = telegramStatus,
                             onSave = { updated ->
@@ -115,7 +115,7 @@ class MainActivity : ComponentActivity() {
                             selectedRunId = selectedRunId,
                             settings = settings,
                             accessibilityConnected = accessibilityConnected,
-                            shizukuStatus = shizukuStatus,
+                            stealthStatus = stealthStatus,
                             composerText = composerText,
                             onComposerChange = { composerState.value = it },
                             onCycleVoiceLanguage = {
@@ -152,7 +152,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        ShizukuBridge.refreshStatus()
+        ShellServiceBridge.refreshStatus()
         notifAccessState.value = NotificationTriageService.isNotificationAccessGranted(this)
     }
 

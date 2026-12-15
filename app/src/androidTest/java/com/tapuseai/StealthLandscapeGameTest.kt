@@ -7,7 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.tapuseai.protocol.AgentAction
 import com.tapuseai.protocol.ScreenObservation
-import com.tapuseai.stealth.ShizukuBridge
+import com.tapuseai.stealth.ShellServiceBridge
 import com.tapuseai.stealth.VirtualDisplayDriver
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -19,8 +19,8 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * Live hardware smoke test on an Android 11+ device with Shizuku enabled:
- * Verifies Shizuku VirtualDisplay (1600x900 landscape, imePolicy=2),
+ * Live hardware smoke test on an Android 11+ device with built-in Wireless ADB uid=2000 active:
+ * Verifies Stealth VirtualDisplay (1600x900 landscape, imePolicy=2),
  * launching a landscape 3D game strictly inside the hidden display,
  * and rendering the pure-vision 0..1000 cyan coordinate ruler grid.
  */
@@ -30,11 +30,10 @@ class StealthLandscapeGameTest {
     @Test
     fun starRailLaunchesInStealthLandscapeWithCoordinateGrid(): Unit = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        ShizukuBridge.init()
-        val status = ShizukuBridge.refreshStatus()
-        assertTrue("Shizuku must be active & granted on device: $status", status.isReady)
-
-        val svc = ShizukuBridge.ensureConnectedService()
+        ShellServiceBridge.init(context)
+        val svc = ShellServiceBridge.ensureConnectedService(context)
+        val status = ShellServiceBridge.refreshStatus()
+        assertTrue("Stealth uid=2000 service must be active on device: $status", status.isReady)
         assertNotNull("VirtualDisplayUserService should bind", svc)
 
         val driver = VirtualDisplayDriver(context, svc!!, landscape = true)
@@ -42,7 +41,7 @@ class StealthLandscapeGameTest {
             val dispId = driver.ensureActiveDisplay()
             assertTrue("Virtual display ID must be > 0", dispId > 0)
 
-            val diag = svc.diagnostics
+            val diag = svc.getDiagnostics()
             Log.i(TAG, "Landscape VirtualDisplay diagnostics: $diag")
             assertTrue("Expected 1600x900 display: $diag", diag.contains("1600x900"))
             assertTrue("Expected imePolicy=2: $diag", diag.contains("imePolicy=2"))

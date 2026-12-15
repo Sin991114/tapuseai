@@ -23,9 +23,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -34,15 +37,20 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,9 +58,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -65,8 +75,9 @@ import com.tapuseai.llm.GrokProvider
 import com.tapuseai.llm.LlmTurnRequest
 import com.tapuseai.llm.OpenRouterProvider
 import com.tapuseai.protocol.ScreenObservation
-import com.tapuseai.stealth.ShizukuBridge
-import com.tapuseai.stealth.ShizukuStatus
+import com.tapuseai.stealth.ShellServiceBridge
+import com.tapuseai.stealth.StealthConnectionState
+import com.tapuseai.stealth.StealthDaemonStatus
 import com.tapuseai.telegram.TelegramBotClient
 import com.tapuseai.telegram.TelegramGatewayStatus
 import kotlinx.coroutines.Dispatchers
@@ -80,7 +91,7 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     initialSettings: AgentSettings,
     accessibilityConnected: Boolean,
-    shizukuStatus: ShizukuStatus,
+    stealthStatus: StealthDaemonStatus,
     notificationAccessGranted: Boolean = false,
     telegramStatus: TelegramGatewayStatus = TelegramGatewayStatus(),
     onSave: (AgentSettings) -> Unit,
@@ -99,6 +110,33 @@ fun SettingsScreen(
     var isTestingStealth by remember { mutableStateOf(false) }
     var lockTestStatus by remember { mutableStateOf<String?>(null) }
     var isTestingLockScreen by remember { mutableStateOf(false) }
+
+    var showPairingPanel by remember(stealthStatus.paired) { mutableStateOf(!stealthStatus.paired) }
+    var showAdvancedAdb by remember { mutableStateOf(false) }
+    var pairingHostInput by remember { mutableStateOf("127.0.0.1") }
+    var pairingPortInput by remember { mutableStateOf("") }
+    var pairingPortEditedManually by remember { mutableStateOf(false) }
+    var pairingCodeInput by remember { mutableStateOf("") }
+    var manualConnectPortInput by remember { mutableStateOf("") }
+    var isPairing by remember { mutableStateOf(false) }
+    var isReactivating by remember { mutableStateOf(false) }
+    var adbActionFeedback by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(showPairingPanel) {
+        if (showPairingPanel) {
+            ShellServiceBridge.startPairingDiscovery(context)
+        }
+        onDispose {
+            ShellServiceBridge.stopPairingDiscovery()
+        }
+    }
+
+    LaunchedEffect(stealthStatus.discoveredPairingPort, showPairingPanel) {
+        val detected = stealthStatus.discoveredPairingPort
+        if (showPairingPanel && detected != null && (!pairingPortEditedManually || pairingPortInput.isBlank())) {
+            pairingPortInput = detected.toString()
+        }
+    }
 
     val pm = remember { context.getSystemService(PowerManager::class.java) }
     val batteryUnrestricted = pm.isIgnoringBatteryOptimizations(context.packageName)
@@ -162,35 +200,302 @@ fun SettingsScreen(
                     }
                 )
 
-                ReadinessRow(
-                    title = "Shizuku (Stealth Background Virtual Screen)",
-                    ok = shizukuStatus.isReady,
-                    okLabel = "Active & Authorized",
-                    actionLabel = when {
-                        shizukuStatus.isReady -> "Refresh"
-                        shizukuStatus.binderAlive -> "Grant Shizuku"
-                        else -> "Open Shizuku"
-                    },
-                    onClick = {
-                        if (shizukuStatus.binderAlive && !shizukuStatus.permissionGranted) {
-                            ShizukuBridge.requestPermission()
-                        } else if (!shizukuStatus.binderAlive) {
-                            val shizukuLaunch = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
-                            if (shizukuLaunch != null) {
-                                context.startActivity(shizukuLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            } else {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/"))
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                // Built-in Wireless Debugging (ADB over TLS) Stealth Engine
+                val (statusDotColor, statusTitle, statusSubtitle) = when {
+                    stealthStatus.isReady || stealthStatus.connectionState == StealthConnectionState.ACTIVE -> Triple(
+                        TapUseColors.Emerald,
+                        buildString {
+                            append("Stealth uid=2000 Active")
+                            if (stealthStatus.activeDisplayId > 0) {
+                                append(" · Display #${stealthStatus.activeDisplayId}")
+                            }
+                        },
+                        "Built-in Wireless ADB daemon bound & ready"
+                    )
+                    stealthStatus.connectionState == StealthConnectionState.CONNECTING -> Triple(
+                        TapUseColors.Sky,
+                        "Connecting Wireless Debugging...",
+                        "Discovering local ADB TLS service & launching uid=2000 daemon"
+                    )
+                    stealthStatus.connectionState == StealthConnectionState.PAIRED_NEEDS_REACTIVATION -> Triple(
+                        TapUseColors.Amber,
+                        "Paired · Tap \"Reactivate (重新激活)\" after reboot",
+                        "RSA-2048 ADB key saved — enable Wireless Debugging & tap Reactivate"
+                    )
+                    stealthStatus.connectionState == StealthConnectionState.ERROR -> Triple(
+                        TapUseColors.Red,
+                        if (stealthStatus.paired) "Wireless ADB Error — Tap Reactivate or Re-pair" else "Wireless ADB Pairing Error",
+                        "Review error details below and retry"
+                    )
+                    else -> Triple(
+                        TapUseColors.Amber,
+                        "Wireless Debugging Not Paired",
+                        "Complete one-time in-app pairing below — zero external helper apps needed"
+                    )
+                }
+
+                Surface(
+                    color = TapUseColors.CardElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, statusDotColor.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(statusDotColor)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Built-in Wireless ADB (uid=2000)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TapUseColors.TextSecondary
+                                )
+                                Text(
+                                    text = statusTitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = statusDotColor
+                                )
+                                Text(
+                                    text = statusSubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                        } else {
-                            ShizukuBridge.refreshStatus()
+                        }
+
+                        stealthStatus.lastError?.takeIf { it.isNotBlank() }?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TapUseColors.Amber
+                            )
+                        }
+
+                        adbActionFeedback?.takeIf { it.isNotBlank() }?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (msg.startsWith("OK!")) TapUseColors.Emerald else TapUseColors.Sky
+                            )
+                        }
+
+                        if (stealthStatus.paired) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    enabled = !isReactivating && !isPairing &&
+                                        stealthStatus.connectionState != StealthConnectionState.CONNECTING,
+                                    onClick = {
+                                        isReactivating = true
+                                        adbActionFeedback = "Connecting to Wireless Debugging (_adb-tls-connect._tcp.)..."
+                                        val manualPort = manualConnectPortInput.trim().toIntOrNull()
+                                        scope.launch {
+                                            val result = ShellServiceBridge.reactivateOverWifi(
+                                                context = context,
+                                                manualConnectPort = manualPort
+                                            )
+                                            adbActionFeedback = result.fold(
+                                                onSuccess = { st ->
+                                                    "OK! uid=2000 active (versionCode=${st.serviceVersionCode})"
+                                                },
+                                                onFailure = { err ->
+                                                    err.message ?: "Reactivation failed"
+                                                }
+                                            )
+                                            isReactivating = false
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        when {
+                                            isReactivating -> "Reactivating..."
+                                            stealthStatus.isReady -> "Re-verify (重新激活)"
+                                            else -> "Reactivate (重新激活)"
+                                        }
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = { openWirelessDebuggingSettings(context) }
+                                ) {
+                                    Text("Wireless Debug", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(onClick = { showPairingPanel = !showPairingPanel }) {
+                                    Text(if (showPairingPanel) "Hide Pairing Panel" else "Re-pair / Advanced")
+                                }
+                                TextButton(
+                                    enabled = !isPairing && !isReactivating,
+                                    onClick = {
+                                        ShellServiceBridge.resetPairing(context)
+                                        pairingPortEditedManually = false
+                                        pairingPortInput = ""
+                                        pairingCodeInput = ""
+                                        manualConnectPortInput = ""
+                                        adbActionFeedback = "Saved Wireless ADB pairing cleared."
+                                        showPairingPanel = true
+                                    }
+                                ) {
+                                    Text("Reset Pairing", color = TapUseColors.Amber)
+                                }
+                            }
+                        }
+
+                        if (showPairingPanel) {
+                            HorizontalDivider(color = TapUseColors.Border)
+
+                            Text(
+                                text = "First-Time Wireless Pairing",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TapUseColors.TextPrimary
+                            )
+
+                            Text(
+                                text = "Step 1: Open Developer Options -> Wireless Debugging, then tap 'Pair device with pairing code'.\n" +
+                                    "One UI 8 / Galaxy Z Fold 7 tip: Use split-screen or pop-up view so Settings stays open while TapUseAI auto-detects the pairing port.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            OutlinedButton(
+                                onClick = { openWirelessDebuggingSettings(context) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Open Wireless Debugging")
+                            }
+
+                            val detectedPort = stealthStatus.discoveredPairingPort
+                            Text(
+                                text = if (detectedPort != null) {
+                                    "Step 2: Detected pairing port: $detectedPort (_adb-tls-pairing._tcp.)"
+                                } else {
+                                    "Step 2: Listening for _adb-tls-pairing._tcp. — or enter port manually:"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (detectedPort != null) TapUseColors.Emerald else TapUseColors.TextSecondary
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = pairingPortInput,
+                                    onValueChange = { value ->
+                                        pairingPortEditedManually = true
+                                        pairingPortInput = value.filter { it.isDigit() }.take(5)
+                                    },
+                                    label = { Text("Pairing Port") },
+                                    placeholder = { Text(detectedPort?.toString() ?: "e.g. 37123") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = pairingCodeInput,
+                                    onValueChange = { value ->
+                                        pairingCodeInput = value.filter { it.isDigit() }.take(6)
+                                    },
+                                    label = { Text("6-Digit Code") },
+                                    placeholder = { Text("123456") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            TextButton(onClick = { showAdvancedAdb = !showAdvancedAdb }) {
+                                Text(if (showAdvancedAdb) "Hide Advanced Port/Host Options" else "Advanced: Manual Host / Connect Port")
+                            }
+
+                            if (showAdvancedAdb) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = pairingHostInput,
+                                        onValueChange = { pairingHostInput = it },
+                                        label = { Text("Pairing Host") },
+                                        placeholder = { Text("127.0.0.1") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = manualConnectPortInput,
+                                        onValueChange = { value ->
+                                            manualConnectPortInput = value.filter { it.isDigit() }.take(5)
+                                        },
+                                        label = { Text("Connect Port (Opt.)") },
+                                        placeholder = { Text("Auto mDNS") },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+
+                            val parsedPort = pairingPortInput.trim().toIntOrNull()
+                            Button(
+                                enabled = !isPairing && !isReactivating &&
+                                    parsedPort != null && parsedPort in 1..65535 &&
+                                    pairingCodeInput.trim().isNotEmpty(),
+                                onClick = {
+                                    val port = parsedPort ?: return@Button
+                                    isPairing = true
+                                    adbActionFeedback = "Pairing over TLS + SPAKE2 and activating uid=2000..."
+                                    val manualConnect = manualConnectPortInput.trim().toIntOrNull()
+                                    scope.launch {
+                                        val result = ShellServiceBridge.pairAndActivate(
+                                            context = context,
+                                            pairingHost = pairingHostInput.trim().ifEmpty { "127.0.0.1" },
+                                            pairingPort = port,
+                                            pairingCode = pairingCodeInput.trim(),
+                                            connectPortOverride = manualConnect
+                                        )
+                                        adbActionFeedback = result.fold(
+                                            onSuccess = { st ->
+                                                pairingCodeInput = ""
+                                                showPairingPanel = false
+                                                "OK! Paired & uid=2000 active (versionCode=${st.serviceVersionCode})"
+                                            },
+                                            onFailure = { err ->
+                                                err.message ?: "Pairing failed"
+                                            }
+                                        )
+                                        isPairing = false
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(if (isPairing) "Pairing & Activating..." else "Step 3: Pair & Activate")
+                            }
                         }
                     }
-                )
+                }
 
-                if (shizukuStatus.isReady) {
+                if (stealthStatus.isReady) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -218,8 +523,8 @@ fun SettingsScreen(
                             scope.launch {
                                 val res = withContext(Dispatchers.IO) {
                                     runCatching {
-                                        val svc = ShizukuBridge.ensureConnectedService()
-                                            ?: error("Could not bind Shizuku UserService")
+                                        val svc = ShellServiceBridge.ensureConnectedService(context)
+                                            ?: error("Could not bind Stealth uid=2000 VirtualDisplayUserService")
                                         svc.setKeepAwake(draft.keepAwakeWhileLocked)
                                         val dispId = svc.ensureDisplay(1080, 2160, 420)
                                         delay(300)
@@ -263,8 +568,8 @@ fun SettingsScreen(
                                         val physInteractive = pm.isInteractive
                                         val physLocked = kg?.isKeyguardLocked == true
 
-                                        val svc = ShizukuBridge.ensureConnectedService()
-                                            ?: error("Could not bind Shizuku UserService")
+                                        val svc = ShellServiceBridge.ensureConnectedService(context)
+                                            ?: error("Could not bind Stealth uid=2000 VirtualDisplayUserService")
                                         svc.setKeepAwake(true)
                                         val dispId = svc.ensureDisplay(1080, 1920, 420)
                                         delay(350L)
@@ -348,7 +653,7 @@ fun SettingsScreen(
                 )
 
                 Text(
-                    text = "Tip: Enable both Shizuku + Accessibility for best Stealth mode (VirtualDisplay keeps your main screen 100% free while Accessibility injects multilingual text cleanly).",
+                    text = "Tip: Built-in Wireless ADB (uid=2000) + Accessibility give the best Stealth mode — VirtualDisplay keeps your main screen 100% free while Accessibility injects multilingual text cleanly.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -758,6 +1063,20 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(16.dp))
     }
+    }
+}
+
+private fun openWirelessDebuggingSettings(context: Context) {
+    val devIntent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching {
+        context.startActivity(devIntent)
+    }.onFailure {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
     }
 }
 

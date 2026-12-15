@@ -34,7 +34,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
- * Stealth Background Driver powered by Shizuku + VirtualDisplay.
+ * Stealth Background Driver powered by uid=2000 ShellServiceBridge + VirtualDisplay.
  * Operates target apps inside an isolated hidden display (portrait for standard apps,
  * 1600x900 landscape + 0..1000 pure-vision coordinate grid for 3D Unity games)
  * so the user's physical screen is NEVER hijacked or interrupted.
@@ -67,7 +67,7 @@ class VirtualDisplayDriver(
         runCatching { service.setKeepAwake(keepAwakeWhileLocked) }
         val id = service.ensureDisplay(widthPx, heightPx, densityDpi)
         displayId = id
-        ShizukuBridge.refreshStatus()
+        ShellServiceBridge.refreshStatus()
         Log.i(TAG, "Stealth VirtualDisplay active: id=$id (${widthPx}x${heightPx} @${densityDpi}dpi, keepAwake=$keepAwakeWhileLocked)")
         return id
     }
@@ -549,7 +549,7 @@ class VirtualDisplayDriver(
         runCatching { service.releaseDisplay() }
         displayId = -1
         lastLaunchedPackage = null
-        ShizukuBridge.refreshStatus()
+        ShellServiceBridge.refreshStatus()
     }
 
     private fun resolveComponent(query: String): String? {
