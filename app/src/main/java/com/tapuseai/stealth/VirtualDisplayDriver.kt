@@ -40,20 +40,27 @@ import kotlinx.coroutines.withContext
  * so the user's physical screen is NEVER hijacked or interrupted.
  */
 class VirtualDisplayDriver(
-    private val context: Context,
+    context: Context,
     private val service: IVirtualDisplayService,
     landscape: Boolean = false,
     private val keepAwakeWhileLocked: Boolean = true
 ) : DeviceDriver {
 
+    private val appContext: Context = context.applicationContext
+
+    @Volatile
     private var widthPx: Int = if (landscape) GameModeUtils.LANDSCAPE_WIDTH else GameModeUtils.PORTRAIT_WIDTH
+    @Volatile
     private var heightPx: Int = if (landscape) GameModeUtils.LANDSCAPE_HEIGHT else GameModeUtils.PORTRAIT_HEIGHT
+    @Volatile
     private var densityDpi: Int = if (landscape) GameModeUtils.LANDSCAPE_DPI else GameModeUtils.PORTRAIT_DPI
+    @Volatile
     private var lastLaunchedPackage: String? = null
 
     val isLandscape: Boolean
         get() = widthPx > heightPx
 
+    @Volatile
     var displayId: Int = -1
         private set
 
@@ -246,10 +253,8 @@ class VirtualDisplayDriver(
                 } finally {
                     bmp.recycle()
                 }
-            } else if (a11yRedactionRects.isEmpty()) {
-                Base64.encodeToString(rawJpeg, Base64.NO_WRAP)
             } else {
-                Log.w(TAG, "Refused to send unmasked raw JPEG when redaction rects were pending and bitmap decode failed")
+                Log.w(TAG, "Bitmap decode failed for captured VirtualDisplay JPEG (${rawJpeg.size} bytes); omitting unverified image")
                 null
             }
         } else {
@@ -259,7 +264,7 @@ class VirtualDisplayDriver(
             null
         }
 
-        val isPureVisionMode = a11yElements.isEmpty() && hasRenderedFrame
+        val isPureVisionMode = a11yElements.isEmpty() && somBase64 != null
 
         val compactPrompt = buildString {
             appendLine(
@@ -556,7 +561,7 @@ class VirtualDisplayDriver(
         TapUseAccessibilityService.current()?.executor?.resolveLaunchComponent(query)?.let { return it }
 
         // Fallback if Accessibility service is off: resolve directly via Context PackageManager
-        val pm = context.packageManager
+        val pm = appContext.packageManager
         val normalized = query.lowercase().trim()
         val aliases = mapOf(
             "google news" to "com.google.android.apps.magazines",

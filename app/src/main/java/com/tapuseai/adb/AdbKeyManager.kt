@@ -191,7 +191,10 @@ class AdbKeyManager(
     fun createSslContext(identity: AdbIdentity): SSLContext {
         val keyManager = object : X509ExtendedKeyManager() {
             override fun getClientAliases(keyType: String?, issuers: Array<out Principal>?): Array<String> =
-                if (keyType == null || keyType.equals("RSA", ignoreCase = true)) arrayOf(KEY_ALIAS) else emptyArray()
+                if (keyType == null ||
+                    keyType.equals("RSA", ignoreCase = true) ||
+                    keyType.startsWith("RSA_", ignoreCase = true)
+                ) arrayOf(KEY_ALIAS) else emptyArray()
 
             override fun chooseClientAlias(
                 keyTypes: Array<out String>?,
@@ -228,7 +231,10 @@ class AdbKeyManager(
 
             private fun chooseRsaAlias(keyTypes: Array<out String>?): String? {
                 if (keyTypes == null || keyTypes.isEmpty()) return KEY_ALIAS
-                return if (keyTypes.any { it.equals("RSA", ignoreCase = true) }) KEY_ALIAS else null
+                return if (keyTypes.any {
+                        it.equals("RSA", ignoreCase = true) || it.startsWith("RSA_", ignoreCase = true)
+                    }
+                ) KEY_ALIAS else null
             }
         }
 

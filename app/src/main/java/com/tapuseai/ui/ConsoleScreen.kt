@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -304,11 +305,11 @@ private fun HistorySidebar(
     selectedRunId: String?,
     parkedStealthSessionId: String?,
     isRunning: Boolean,
-    showHeader: Boolean = true,
     onNewTask: () -> Unit,
     onSelectRun: (String) -> Unit,
     onDeleteRun: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showHeader: Boolean = true
 ) {
     Column(modifier = modifier.padding(14.dp)) {
         if (showHeader) {
@@ -568,6 +569,10 @@ private fun MainStage(
                             Triple(TapUseColors.SkySoft, TapUseColors.Sky, "Connecting...")
                         stealthStatus.connectionState == StealthConnectionState.PAIRED_NEEDS_REACTIVATION ->
                             Triple(TapUseColors.AmberSoft, TapUseColors.Amber, "Tap Reactivate (重新激活)")
+                        stealthStatus.connectionState == StealthConnectionState.ERROR && stealthStatus.paired ->
+                            Triple(TapUseColors.RedSoft, TapUseColors.Red, "ADB Error · Reactivate")
+                        stealthStatus.connectionState == StealthConnectionState.ERROR ->
+                            Triple(TapUseColors.RedSoft, TapUseColors.Red, "ADB Pair Error")
                         else ->
                             Triple(TapUseColors.AmberSoft, TapUseColors.Amber, "Pair Wireless ADB")
                     }
@@ -770,8 +775,17 @@ private fun EmptyHomeHero(
             item {
                 val isConnecting = isStealth && stealthStatus.connectionState == StealthConnectionState.CONNECTING
                 val needsReactivation = isStealth && stealthStatus.connectionState == StealthConnectionState.PAIRED_NEEDS_REACTIVATION
-                val bannerBg = if (isConnecting) TapUseColors.SkySoft else TapUseColors.AmberSoft
-                val bannerFg = if (isConnecting) TapUseColors.Sky else TapUseColors.Amber
+                val isError = isStealth && stealthStatus.connectionState == StealthConnectionState.ERROR
+                val bannerBg = when {
+                    isConnecting -> TapUseColors.SkySoft
+                    isError -> TapUseColors.RedSoft
+                    else -> TapUseColors.AmberSoft
+                }
+                val bannerFg = when {
+                    isConnecting -> TapUseColors.Sky
+                    isError -> TapUseColors.Red
+                    else -> TapUseColors.Amber
+                }
                 Surface(
                     onClick = {
                         if (needsReactivation) {
@@ -801,6 +815,8 @@ private fun EmptyHomeHero(
                                     !isStealth -> "Accessibility driver OFF — tap to enable in Settings"
                                     isConnecting -> "Connecting Wireless Debugging (uid=2000)..."
                                     needsReactivation -> "Tap Reactivate (重新激活) to restore uid=2000 over Wi-Fi"
+                                    isError && stealthStatus.paired -> "Wireless ADB error — open Settings to Reactivate (重新激活) or Re-pair"
+                                    isError -> "Wireless ADB pairing error — tap to review in Settings"
                                     else -> "Pair Wireless ADB in Settings to enable Stealth uid=2000 mode"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -1200,7 +1216,10 @@ private fun TaskDetailView(
                     letterSpacing = 1.sp
                 )
             }
-            items(run.steps.reversed(), key = { "${run.id}_${it.stepIndex}" }) { step ->
+            itemsIndexed(
+                run.steps.reversed(),
+                key = { idx, step -> "${run.id}_${step.stepIndex}_$idx" }
+            ) { _, step ->
                 TimelineStepRow(step = step, showTurnTag = showTurnTags)
             }
         }

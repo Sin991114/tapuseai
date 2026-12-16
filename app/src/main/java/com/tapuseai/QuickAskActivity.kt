@@ -82,6 +82,7 @@ class QuickAskActivity : ComponentActivity() {
 
     private val inputTextState = mutableStateOf("")
     private val deepLinkNoticeState = mutableStateOf<String?>(null)
+    private val settingsState = mutableStateOf(AgentSettings())
     private var pendingVoiceAutoSubmit: Boolean = false
     private var pendingVoiceContinueParked: Boolean = false
 
@@ -142,10 +143,10 @@ class QuickAskActivity : ComponentActivity() {
 
         val repo = SettingsRepository(this)
         val initialSettings = repo.load()
+        settingsState.value = initialSettings
         if (savedInstanceState == null && handleIncomingIntent(intent, initialSettings)) {
             return
         }
-        val settingsState = mutableStateOf(initialSettings)
 
         setContent {
             TapUseTheme {
@@ -233,10 +234,19 @@ class QuickAskActivity : ComponentActivity() {
         outState.putBoolean(STATE_VOICE_CONTINUE_PARKED, pendingVoiceContinueParked)
     }
 
+    override fun onResume() {
+        super.onResume()
+        ShellServiceBridge.ensureInitialized(this)
+        ShellServiceBridge.refreshStatus()
+        settingsState.value = SettingsRepository(this).load()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingIntent(intent, SettingsRepository(this).load())
+        val latest = SettingsRepository(this).load()
+        settingsState.value = latest
+        handleIncomingIntent(intent, latest)
     }
 
     /**

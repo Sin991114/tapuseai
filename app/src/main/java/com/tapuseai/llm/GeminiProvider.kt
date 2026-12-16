@@ -5,13 +5,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -46,7 +44,7 @@ class GeminiProvider(
             .post(payload.toString().toRequestBody(JSON_MEDIA))
             .build()
 
-        client.newCall(httpReq).execute().use { resp ->
+        client.executeCancellable(httpReq).use { resp ->
             val bodyStr = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 throw IOException("Gemini API error (${resp.code}): ${extractApiError(bodyStr)}")
@@ -87,21 +85,30 @@ class GeminiProvider(
     }
 
     internal fun parseGeminiResponse(bodyStr: String): LlmTurnResult {
-        val root = LlmResponseParser.lenientJson.parseToJsonElement(bodyStr).jsonObject
-        val candidates = root["candidates"]?.jsonArray
+        val root = LlmResponseParser.lenientJson.parseToJsonElement(bodyStr) as? JsonObject
+            ?: throw IOException("Gemini response is not a JSON object: ${bodyStr.take(300)}")
+        val candidates = root["candidates"] as? JsonArray
             ?: throw IOException("Gemini response missing candidates: ${bodyStr.take(300)}")
-        val first = candidates.firstOrNull()?.jsonObject
+        val first = candidates.firstOrNull() as? JsonObject
             ?: throw IOException("Gemini response has empty candidates")
-        val parts = first["content"]?.jsonObject?.get("parts")?.jsonArray
+        val parts = ((first["content"] as? JsonObject)?.get("parts") as? JsonArray)
             ?: throw IOException("Gemini response missing content parts")
 
-        val combinedText = parts.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+        val nonThought = parts.mapNotNull { part ->
+            val obj = part as? JsonObject ?: return@mapNotNull null
+            if ((obj["thought"] as? JsonPrimitive)?.booleanOrNull == true) null
+            else (obj["text"] as? JsonPrimitive)?.contentOrNull
+        }
+        val effective = nonThought.ifEmpty {
+            parts.mapNotNull { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull }
+        }
+        val combinedText = effective
             .joinToString("\n")
             .trim()
 
-        val usage = root["usageMetadata"]?.jsonObject
-        val promptTokens = usage?.get("promptTokenCount")?.jsonPrimitive?.intOrNull ?: 0
-        val outputTokens = usage?.get("candidatesTokenCount")?.jsonPrimitive?.intOrNull ?: 0
+        val usage = root["usageMetadata"] as? JsonObject
+        val promptTokens = (usage?.get("promptTokenCount") as? JsonPrimitive)?.intOrNull ?: 0
+        val outputTokens = (usage?.get("candidatesTokenCount") as? JsonPrimitive)?.intOrNull ?: 0
 
         val decision = LlmResponseParser.parseDecision(combinedText)
         return LlmTurnResult(
@@ -114,17 +121,20 @@ class GeminiProvider(
 
     private fun extractApiError(body: String): String {
         return runCatching {
-            val obj = LlmResponseParser.lenientJson.parseToJsonElement(body).jsonObject
-            obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+            val obj = LlmResponseParser.lenientJson.parseToJsonElement(body) as? JsonObject
+            ((obj?.get("error") as? JsonObject)?.get("message") as? JsonPrimitive)?.contentOrNull
         }.getOrNull() ?: body.take(300)
     }
 
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
-        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .build()
+        private val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .build()
+        }
+        fun defaultClient(): OkHttpClient = sharedClient
     }
 }

@@ -8,6 +8,7 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.tapuseai.protocol.UiElement
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
@@ -92,23 +93,44 @@ object OnDeviceOcrEngine {
 
     private suspend fun recognizeInternal(bitmap: Bitmap): Text? {
         if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return null
-        return runCatching {
-            val image = InputImage.fromBitmap(bitmap, 0)
+        // Clone the bitmap so ML Kit's asynchronous JNI pipeline never reads a bitmap recycled
+        // by the caller if OCR times out or the agent coroutine is cancelled mid-inference.
+        val ocrCopy = try {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        } catch (t: Throwable) {
+            Log.w(TAG, "On-device OCR bitmap copy failed: ${t.message}")
+            null
+        } ?: return null
+
+        var completeListenerAttached = false
+        return try {
+            val image = InputImage.fromBitmap(ocrCopy, 0)
             withTimeoutOrNull(OCR_TIMEOUT_MS) {
                 suspendCancellableCoroutine<Text?> { cont ->
-                    recognizer.process(image)
-                        .addOnSuccessListener { text ->
-                            if (cont.isActive) cont.resume(text)
-                        }
-                        .addOnFailureListener { err ->
-                            Log.w(TAG, "On-device OCR failed: ${err.message}")
-                            if (cont.isActive) cont.resume(null)
-                        }
+                    val task = recognizer.process(image)
+                    completeListenerAttached = true
+                    task.addOnSuccessListener { text ->
+                        if (cont.isActive) cont.resume(text)
+                    }.addOnFailureListener { err ->
+                        Log.w(TAG, "On-device OCR failed: ${err.message}")
+                        if (cont.isActive) cont.resume(null)
+                    }.addOnCanceledListener {
+                        if (cont.isActive) cont.resume(null)
+                    }.addOnCompleteListener {
+                        if (!ocrCopy.isRecycled) ocrCopy.recycle()
+                    }
                 }
             }
-        }.onFailure { err ->
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
             Log.w(TAG, "On-device OCR exception: ${err.message}")
-        }.getOrNull()
+            null
+        } finally {
+            if (!completeListenerAttached && !ocrCopy.isRecycled) {
+                ocrCopy.recycle()
+            }
+        }
     }
 
     /**

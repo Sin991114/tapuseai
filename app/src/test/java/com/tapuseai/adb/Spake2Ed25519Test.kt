@@ -12,23 +12,42 @@ import org.junit.Test
 
 class Spake2Ed25519Test {
 
-    private val clientName = "adb pair client".toByteArray(StandardCharsets.US_ASCII)
-    private val serverName = "adb pair server".toByteArray(StandardCharsets.US_ASCII)
+    private val clientName = "adb pair client\u0000".toByteArray(StandardCharsets.US_ASCII)
+    private val serverName = "adb pair server\u0000".toByteArray(StandardCharsets.US_ASCII)
 
     @Test
-    fun groupGeneratorsHavePrimeOrderLAndGroupLawsHold() {
+    fun groupGeneratorsMatchBoringSslAndGroupLawsHold() {
         val b = Ed25519SpakeGroup.POINT_B
         val m = Ed25519SpakeGroup.POINT_M
         val n = Ed25519SpakeGroup.POINT_N
         val l = Ed25519SpakeGroup.ORDER_L
+        val eightL = l.shiftLeft(3)
 
         assertFalse(b.isIdentity())
         assertFalse(m.isIdentity())
         assertFalse(n.isIdentity())
 
+        // Exact affine (x, y) coordinates from BoringSSL crypto/curve25519/spake25519.cc
+        assertEquals(
+            BigInteger("31406539342727633121250288103050113562375374900226415211311216773867585644232"),
+            m.x
+        )
+        assertEquals(
+            BigInteger("21177308356423958466833845032658859666296341766942662650232962324899758529114"),
+            m.y
+        )
+        assertEquals(
+            BigInteger("49918732221787544735331783592030787422991506689877079631459872391322455579424"),
+            n.x
+        )
+        assertEquals(
+            BigInteger("54629554431565467720832445949441049581317094546788069926228343916274969994000"),
+            n.y
+        )
+
         assertTrue("L * B must equal identity", Ed25519SpakeGroup.scalarMult(b, l).isIdentity())
-        assertTrue("L * M must equal identity", Ed25519SpakeGroup.scalarMult(m, l).isIdentity())
-        assertTrue("L * N must equal identity", Ed25519SpakeGroup.scalarMult(n, l).isIdentity())
+        assertTrue("8L * M must equal identity", Ed25519SpakeGroup.scalarMult(m, eightL).isIdentity())
+        assertTrue("8L * N must equal identity", Ed25519SpakeGroup.scalarMult(n, eightL).isIdentity())
 
         // Point + (-Point) == IDENTITY
         assertTrue(Ed25519SpakeGroup.add(b, Ed25519SpakeGroup.negate(b)).isIdentity())
@@ -42,7 +61,7 @@ class Spake2Ed25519Test {
     }
 
     @Test
-    fun aliceAndBobAgreeOnIdentical32ByteSecretForMatchingPassword() {
+    fun aliceAndBobAgreeOnIdentical64ByteSecretForMatchingPassword() {
         val fakeEkm = ByteArray(64) { i -> ((i * 37 + 11) and 0xFF).toByte() }
         val password = "482913".toByteArray(StandardCharsets.US_ASCII) + fakeEkm
 
@@ -59,8 +78,34 @@ class Spake2Ed25519Test {
         val aliceSecret = alice.processMessage(bobMsg)
         val bobSecret = bob.processMessage(aliceMsg)
 
-        assertEquals(32, aliceSecret.size)
+        assertEquals(64, aliceSecret.size)
         assertArrayEquals(aliceSecret, bobSecret)
+    }
+
+    @Test
+    fun matchesBoringSslSpake25519AndAospHkdfReferenceVector() {
+        val password = "745343".toByteArray(StandardCharsets.US_ASCII) + ByteArray(64) { 0x42 }
+        val aliceRand = ByteArray(32) { i -> (0x10 + i).toByte() }
+        val bobRand = ByteArray(32) { i -> (0x80 + i).toByte() }
+
+        val alice = Spake2Context(Spake2Role.CLIENT, clientName, serverName, randomBytes32 = aliceRand)
+        val bob = Spake2Context(Spake2Role.SERVER, serverName, clientName, randomBytes32 = bobRand)
+
+        val aliceMsg = alice.generateMessage(password)
+        val bobMsg = bob.generateMessage(password)
+        val aliceSecret = alice.processMessage(bobMsg)
+        val bobSecret = bob.processMessage(aliceMsg)
+        val aesKey = AdbPairingCrypto.deriveAes128GcmKey(aliceSecret)
+
+        assertEquals("d043a4ae774ba6f1fe0bee3649cde5fe2b62967dd3fa1f65355d7686f45cf905", aliceMsg.toHex())
+        assertEquals("d33ff8cc66ae1ab72a670935a4659d638a214f23876a3976b453196c9929a67f", bobMsg.toHex())
+        assertArrayEquals(aliceSecret, bobSecret)
+        assertEquals(
+            "9cf93a426aeb97ce87582351129059df26096e6d58fc9355f5c85a36afedb216" +
+                "42c7c6f604961e25e7cf4c68a0498eac8dfab10a10b98796b425ed3b5bf8cf00",
+            aliceSecret.toHex()
+        )
+        assertEquals("ef12c59d72291a7308642c0f0a15e33e", aesKey.toHex())
     }
 
     @Test
@@ -81,8 +126,8 @@ class Spake2Ed25519Test {
         val aliceSecret = alice.processMessage(bobMsg)
         val bobSecret = bob.processMessage(aliceMsg)
 
-        assertEquals(32, aliceSecret.size)
-        assertEquals(32, bobSecret.size)
+        assertEquals(64, aliceSecret.size)
+        assertEquals(64, bobSecret.size)
         assertFalse(aliceSecret.contentEquals(bobSecret))
     }
 
@@ -150,7 +195,10 @@ class Spake2Ed25519Test {
         // 6. Identity point attack: if peer sends w * N, Alice unmasks S = (w*N) - (w*N) = O,
         //    so K = x * O = O, which processMessage MUST reject.
         val pwHash = MessageDigest.getInstance("SHA-512").digest(password)
-        val w = Ed25519SpakeGroup.decodeLittleEndian(pwHash).mod(Ed25519SpakeGroup.ORDER_L)
+        var w = Ed25519SpakeGroup.decodeLittleEndian(pwHash).mod(Ed25519SpakeGroup.ORDER_L)
+        if (w.testBit(0)) w = w.add(Ed25519SpakeGroup.ORDER_L)
+        if (w.testBit(1)) w = w.add(Ed25519SpakeGroup.ORDER_L.shiftLeft(1))
+        if (w.testBit(2)) w = w.add(Ed25519SpakeGroup.ORDER_L.shiftLeft(2))
         val maliciousPeerMsg = Ed25519SpakeGroup.scalarMult(Ed25519SpakeGroup.POINT_N, w).encode()
         try {
             alice.processMessage(maliciousPeerMsg)
@@ -159,6 +207,8 @@ class Spake2Ed25519Test {
             // Expected
         }
     }
+
+    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it.toInt() and 0xFF) }
 
     private fun assertRejectsPoint(label: String, encoded: ByteArray) {
         try {

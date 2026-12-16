@@ -59,13 +59,15 @@ object DisplayWindowSecurityParser {
     }
 
     private val WINDOW_HEADER_REGEX = Regex("^\\s*Window\\s+#\\d+\\s+Window\\{[^}]*\\s+([^}\\s]+)\\}:")
+    private val NON_WINDOW_SECTION_REGEX = Regex("^\\s*(?:Hiding System Alert Windows:|mCurrentFocus=|mGlobalConfiguration=|WindowContextListenerController|WINDOW MANAGER )")
     private val DISPLAY_ID_REGEX = Regex("\\b(?:mDisplayId|displayId)=(\\d+)\\b")
     private val OWNER_PKG_REGEX = Regex("\\bmOwnerPackageName=([A-Za-z0-9_\\.]+)")
     private val ATTR_PKG_REGEX = Regex("\\bpackage=([A-Za-z0-9_\\.]+)")
     // Matches `fl=` clauses inside WindowManager.LayoutParams.toString() (Android 11-16 prints symbolic
     // flag names like `fl=LAYOUT_IN_SCREEN LAYOUT_INSET_DECOR SECURE HARDWARE_ACCELERATED`, while older
-    // builds print hex like `fl=#81812100` or `fl=0x00002000`). Stops at newline, `}`, or next `key=`.
-    private val FL_CLAUSE_REGEX = Regex("(?:^|[\\s{,])fl=([^\\n\\r}]+?)(?=\\s+[a-zA-Z_][a-zA-Z0-9_]*=|\\s*}|\\r|\\n|$)")
+    // builds or Samsung One UI print hex like `fl=#81812100`, `fl=0x00002000`, or `fl=81812100`).
+    // NOTE: Android ART's ICU regex engine rejects unescaped literal `}` outside character classes!
+    private val FL_CLAUSE_REGEX = Regex("(?:^|[\\s\\{,])fl=([^\\n\\r\\}]+?)(?=\\s+[a-zA-Z_][a-zA-Z0-9_]*=|\\s*\\}|\\r|\\n|$)")
     private val SYMBOLIC_SECURE_TOKEN_REGEX = Regex("\\b(?:FLAG_)?SECURE\\b")
     private val HEX_TOKEN_REGEX = Regex("^(?:0x|#)?([0-9a-fA-F]+)$")
     private val SECURE_PROP_REGEX = Regex("\\b(?:m?isSecure(?:Locked)?|mSecure)=true\\b", RegexOption.IGNORE_CASE)
@@ -141,8 +143,10 @@ object DisplayWindowSecurityParser {
             if (hexMatch != null) {
                 val hasHexPrefix = firstToken.startsWith("#") || firstToken.startsWith("0x", ignoreCase = true)
                 val digits = hexMatch.groupValues[1]
-                // Require explicit hex prefix or at least one decimal digit so all-alpha flag names are never parsed as hex
-                if (hasHexPrefix || digits.any { it.isDigit() }) {
+                // Require explicit hex prefix, at least one decimal digit, or strictly lowercase hex
+                // (Integer.toHexString produces lowercase [0-9a-f]+; symbolic flag names are UPPERCASE).
+                val isLowercaseHex = digits.all { it in 'a'..'f' }
+                if (hasHexPrefix || digits.any { it.isDigit() } || isLowercaseHex) {
                     val parsed = digits.toLongOrNull(16)
                     if (parsed != null && (parsed and FLAG_SECURE_MASK) != 0L) {
                         return true
@@ -174,9 +178,16 @@ object DisplayWindowSecurityParser {
                     result.add(current.toString())
                     current.clear()
                 }
-            }
-            if (current.isNotEmpty() || WINDOW_HEADER_REGEX.containsMatchIn(line)) {
                 current.appendLine(line)
+                continue
+            }
+            if (current.isNotEmpty()) {
+                if (NON_WINDOW_SECTION_REGEX.containsMatchIn(line)) {
+                    result.add(current.toString())
+                    current.clear()
+                } else {
+                    current.appendLine(line)
+                }
             }
         }
         if (current.isNotEmpty()) {

@@ -1,9 +1,9 @@
 package com.tapuseai.brain
 
+import com.tapuseai.llm.GeminiProvider
 import com.tapuseai.protocol.RemoteRpcEnvelope
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -30,7 +30,7 @@ class RemoteMacBrain(
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val client = OkHttpClient.Builder()
+    private val client = GeminiProvider.defaultClient().newBuilder()
         .pingInterval(20, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()

@@ -5,15 +5,16 @@ import com.tapuseai.data.ProviderType
 import com.tapuseai.llm.GeminiProvider
 import com.tapuseai.llm.GrokProvider
 import com.tapuseai.llm.LlmResponseParser
+import com.tapuseai.llm.executeCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -64,7 +65,7 @@ class LlmTriageClient(
         NotificationTriageEngine.parseDecision(rawText)
     }
 
-    private fun callGemini(apiKey: String, model: String, sys: String, user: String): String {
+    private suspend fun callGemini(apiKey: String, model: String, sys: String, user: String): String {
         val payload = buildJsonObject {
             put("systemInstruction", buildJsonObject {
                 put("parts", buildJsonArray {
@@ -90,26 +91,27 @@ class LlmTriageClient(
             .addHeader("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(JSON_MEDIA))
             .build()
-        client.newCall(req).execute().use { resp ->
+        client.executeCancellable(req).use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw IOException("Gemini triage HTTP ${resp.code}: ${body.take(200)}")
-            val root = LlmResponseParser.lenientJson.parseToJsonElement(body).jsonObject
-            val parts = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-                ?.get("content")?.jsonObject?.get("parts")?.jsonArray
+            val root = LlmResponseParser.lenientJson.parseToJsonElement(body) as? JsonObject
+                ?: throw IOException("Gemini triage response is not a JSON object")
+            val parts = ((((root["candidates"] as? JsonArray)?.firstOrNull() as? JsonObject)
+                ?.get("content") as? JsonObject)?.get("parts") as? JsonArray)
                 ?: throw IOException("Gemini triage missing content parts")
             val nonThought = parts.mapNotNull { part ->
-                val obj = part.jsonObject
-                if (obj["thought"]?.jsonPrimitive?.booleanOrNull == true) null
-                else obj["text"]?.jsonPrimitive?.contentOrNull
+                val obj = part as? JsonObject ?: return@mapNotNull null
+                if ((obj["thought"] as? JsonPrimitive)?.booleanOrNull == true) null
+                else (obj["text"] as? JsonPrimitive)?.contentOrNull
             }
             val effective = nonThought.ifEmpty {
-                parts.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+                parts.mapNotNull { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull }
             }
             return effective.joinToString("\n").trim()
         }
     }
 
-    private fun callClaude(apiKey: String, model: String, sys: String, user: String): String {
+    private suspend fun callClaude(apiKey: String, model: String, sys: String, user: String): String {
         val payload = buildJsonObject {
             put("model", model)
             put("max_tokens", 350)
@@ -129,21 +131,22 @@ class LlmTriageClient(
             .addHeader("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(JSON_MEDIA))
             .build()
-        client.newCall(req).execute().use { resp ->
+        client.executeCancellable(req).use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw IOException("Claude triage HTTP ${resp.code}: ${body.take(200)}")
-            val root = LlmResponseParser.lenientJson.parseToJsonElement(body).jsonObject
-            val arr = root["content"]?.jsonArray ?: throw IOException("Claude triage missing content")
+            val root = LlmResponseParser.lenientJson.parseToJsonElement(body) as? JsonObject
+                ?: throw IOException("Claude triage response is not a JSON object")
+            val arr = root["content"] as? JsonArray ?: throw IOException("Claude triage missing content")
             return arr.mapNotNull { block ->
-                val obj = block.jsonObject
-                if (obj["type"]?.jsonPrimitive?.contentOrNull == "text") {
-                    obj["text"]?.jsonPrimitive?.contentOrNull
+                val obj = block as? JsonObject ?: return@mapNotNull null
+                if ((obj["type"] as? JsonPrimitive)?.contentOrNull == "text") {
+                    (obj["text"] as? JsonPrimitive)?.contentOrNull
                 } else null
             }.joinToString("\n").trim()
         }
     }
 
-    private fun callOpenAiCompatible(
+    private suspend fun callOpenAiCompatible(
         url: String,
         apiKey: String,
         model: String,
@@ -172,13 +175,15 @@ class LlmTriageClient(
             .post(payload.toString().toRequestBody(JSON_MEDIA))
         extraHeaders.forEach { (k, v) -> reqBuilder.addHeader(k, v) }
 
-        client.newCall(reqBuilder.build()).execute().use { resp ->
+        client.executeCancellable(reqBuilder.build()).use { resp ->
             val body = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) throw IOException("Triage API HTTP ${resp.code}: ${body.take(200)}")
-            val root = LlmResponseParser.lenientJson.parseToJsonElement(body).jsonObject
-            return root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-                ?.get("message")?.jsonObject
-                ?.get("content")?.jsonPrimitive?.contentOrNull?.trim()
+            val root = LlmResponseParser.lenientJson.parseToJsonElement(body) as? JsonObject
+                ?: throw IOException("Triage API response is not a JSON object")
+            val msgObj = (((root["choices"] as? JsonArray)?.firstOrNull() as? JsonObject)
+                ?.get("message") as? JsonObject)
+                ?: throw IOException("Triage API missing choice message")
+            return LlmResponseParser.extractOpenAiMessageContent(msgObj)
                 ?: throw IOException("Triage API missing choice message")
         }
     }

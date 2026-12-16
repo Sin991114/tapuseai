@@ -14,6 +14,7 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.Mac
@@ -137,12 +138,30 @@ object DefaultPairingSocketConnector : PairingSocketConnector {
         sslContext: SSLContext,
         timeoutMs: Int,
         ekmExtractor: EkmExtractor
+    ): PairingSocketConnection = connectCancellable(host, port, sslContext, timeoutMs, ekmExtractor, job = null)
+
+    internal fun connectCancellable(
+        host: String,
+        port: Int,
+        sslContext: SSLContext,
+        timeoutMs: Int,
+        ekmExtractor: EkmExtractor,
+        job: Job?
     ): PairingSocketConnection {
         val rawSocket = Socket()
+        val activeSocketRef = AtomicReference<Socket>(rawSocket)
+        val cancelHandle = job?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                runCatching { activeSocketRef.get().close() }
+                runCatching { rawSocket.close() }
+            }
+        }
         try {
             rawSocket.connect(InetSocketAddress(host, port), timeoutMs)
             rawSocket.soTimeout = timeoutMs
             val sslSocket = sslContext.socketFactory.createSocket(rawSocket, host, port, true) as SSLSocket
+            activeSocketRef.set(sslSocket)
+            sslSocket.soTimeout = timeoutMs
             val preferred = listOf("TLSv1.3", "TLSv1.2").filter { it in sslSocket.supportedProtocols }
             if (preferred.isNotEmpty()) {
                 sslSocket.enabledProtocols = preferred.toTypedArray()
@@ -163,8 +182,11 @@ object DefaultPairingSocketConnector : PairingSocketConnector {
                 }
             }
         } catch (t: Throwable) {
+            runCatching { activeSocketRef.get().close() }
             runCatching { rawSocket.close() }
             throw t
+        } finally {
+            cancelHandle?.dispose()
         }
     }
 }
@@ -178,18 +200,19 @@ object AdbPairingCrypto {
     const val PEER_INFO_TYPE_DEVICE_GUID: Byte = 1
     const val HEADER_SIZE: Int = 6
     const val MAX_PAIRING_PAYLOAD_SIZE: Int = 16384
+    const val SPAKE2_KEY_MATERIAL_SIZE: Int = 64
 
     private const val GCM_TAG_BITS = 128
     private const val NONCE_SIZE = 12
     private val HKDF_INFO = "adb pairing_auth aes-128-gcm key".toByteArray(StandardCharsets.US_ASCII)
 
-    fun deriveAes128GcmKey(sharedSecret32: ByteArray): ByteArray {
-        require(sharedSecret32.size == 32) {
-            "sharedSecret32 must be 32 bytes, got ${sharedSecret32.size}"
+    fun deriveAes128GcmKey(sharedSecret64: ByteArray): ByteArray {
+        require(sharedSecret64.size == SPAKE2_KEY_MATERIAL_SIZE) {
+            "sharedSecret64 must be $SPAKE2_KEY_MATERIAL_SIZE bytes, got ${sharedSecret64.size}"
         }
         val hmac = Mac.getInstance("HmacSHA256")
         hmac.init(SecretKeySpec(ByteArray(32), "HmacSHA256"))
-        val prk = hmac.doFinal(sharedSecret32)
+        val prk = hmac.doFinal(sharedSecret64)
 
         hmac.init(SecretKeySpec(prk, "HmacSHA256"))
         val infoWithCounter = ByteArray(HKDF_INFO.size + 1)
@@ -307,15 +330,31 @@ class AdbPairingClient(
             withContext(Dispatchers.IO) {
                 val identity = keyManager.getOrCreateIdentity()
                 val sslContext = keyManager.createSslContext(identity)
-                val conn = socketConnector.connect(
-                    host = host,
-                    port = port,
-                    sslContext = sslContext,
-                    timeoutMs = timeoutMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                    ekmExtractor = ekmExtractor
-                )
                 val job = coroutineContext[Job]
-                val cancelHandle = job?.invokeOnCompletion { runCatching { conn.close() } }
+                val timeoutInt = timeoutMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                val conn = if (socketConnector === DefaultPairingSocketConnector) {
+                    DefaultPairingSocketConnector.connectCancellable(
+                        host = host,
+                        port = port,
+                        sslContext = sslContext,
+                        timeoutMs = timeoutInt,
+                        ekmExtractor = ekmExtractor,
+                        job = job
+                    )
+                } else {
+                    socketConnector.connect(
+                        host = host,
+                        port = port,
+                        sslContext = sslContext,
+                        timeoutMs = timeoutInt,
+                        ekmExtractor = ekmExtractor
+                    )
+                }
+                val cancelHandle = job?.invokeOnCompletion { cause ->
+                    if (cause != null) {
+                        runCatching { conn.close() }
+                    }
+                }
                 try {
                     performPairing(conn, identity, trimmedCode)
                 } finally {
@@ -438,7 +477,9 @@ class AdbPairingClient(
         private const val ADB_EKM_LENGTH = 64
         private const val SPAKE2_MSG_SIZE = 32
         private const val GCM_TAG_BYTES = 16
-        private val CLIENT_NAME = "adb pair client".toByteArray(StandardCharsets.US_ASCII)
-        private val SERVER_NAME = "adb pair server".toByteArray(StandardCharsets.US_ASCII)
+        // AOSP packages/modules/adb/pairing_auth/pairing_auth.cpp passes sizeof(kClientName)
+        // and sizeof(kServerName), which includes the trailing NUL byte (16 bytes each).
+        private val CLIENT_NAME = "adb pair client\u0000".toByteArray(StandardCharsets.US_ASCII)
+        private val SERVER_NAME = "adb pair server\u0000".toByteArray(StandardCharsets.US_ASCII)
     }
 }

@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.tapuseai.brain.AgentRuntime
+import com.tapuseai.data.AgentSettings
 import com.tapuseai.data.SettingsRepository
 import com.tapuseai.data.VoiceLanguage
 import com.tapuseai.notification.NotificationTriageService
@@ -37,6 +38,8 @@ class MainActivity : ComponentActivity() {
 
     private val composerState = mutableStateOf("")
     private val notifAccessState = mutableStateOf(false)
+    private val settingsState = mutableStateOf(AgentSettings())
+    private val inSettingsState = mutableStateOf(false)
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -72,11 +75,12 @@ class MainActivity : ComponentActivity() {
         }
 
         val repo = SettingsRepository(this)
+        settingsState.value = repo.load()
 
         setContent {
             TapUseTheme {
-                var settings by remember { mutableStateOf(repo.load()) }
-                var inSettings by remember { mutableStateOf(false) }
+                var settings by settingsState
+                var inSettings by inSettingsState
 
                 val uiState by AgentRuntime.state.collectAsState()
                 val history by AgentRuntime.history.collectAsState()
@@ -154,6 +158,9 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         ShellServiceBridge.refreshStatus()
         notifAccessState.value = NotificationTriageService.isNotificationAccessGranted(this)
+        if (!inSettingsState.value) {
+            settingsState.value = SettingsRepository(this).load()
+        }
     }
 
     private fun launchVoiceInput(lang: VoiceLanguage) {

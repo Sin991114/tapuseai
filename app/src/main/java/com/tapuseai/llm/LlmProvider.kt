@@ -3,10 +3,23 @@ package com.tapuseai.llm
 import com.tapuseai.protocol.AgentDecision
 import com.tapuseai.protocol.ScreenObservation
 import com.tapuseai.security.OtpRedactor
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class LlmTurnRequest(
     val goal: String,
@@ -31,6 +44,32 @@ data class LlmTurnResult(
 interface LlmProvider {
     val name: String
     suspend fun nextDecision(request: LlmTurnRequest): LlmTurnResult
+}
+
+internal suspend fun OkHttpClient.executeCancellable(request: Request): Response {
+    val call = newCall(request)
+    return suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation {
+            runCatching { call.cancel() }
+        }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) {
+                    cont.resumeWithException(e)
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (cont.isActive) {
+                    cont.resume(response) { _, res, _ ->
+                        runCatching { res.close() }
+                    }
+                } else {
+                    runCatching { response.close() }
+                }
+            }
+        })
+    }
 }
 
 object AgentPrompts {
@@ -196,27 +235,113 @@ object LlmResponseParser {
     }
 
     /**
+     * Extracts text content from an OpenAI-compatible `message` object, handling both
+     * standard string `content` and structured multi-part `content` arrays.
+     */
+    fun extractOpenAiMessageContent(message: JsonObject): String? {
+        val contentEl = message["content"] ?: return null
+        return when (contentEl) {
+            is JsonPrimitive -> contentEl.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            is JsonArray -> contentEl.mapNotNull { part ->
+                when (part) {
+                    is JsonPrimitive -> part.contentOrNull
+                    is JsonObject -> {
+                        val type = (part["type"] as? JsonPrimitive)?.contentOrNull
+                        if (type == null || type == "text" || type == "output_text") {
+                            (part["text"] as? JsonPrimitive)?.contentOrNull
+                                ?: ((part["text"] as? JsonObject)?.get("value") as? JsonPrimitive)?.contentOrNull
+                        } else null
+                    }
+                    else -> null
+                }
+            }.joinToString("\n").trim().takeIf { it.isNotEmpty() }
+            else -> null
+        }
+    }
+
+    /**
      * Robustly extracts the outermost JSON object even if the model wrapped it
-     * in ```json ... ``` fences or prepended brief text.
+     * in ```json ... ``` fences or prepended brief text (even text containing braces or other code fences).
      */
     fun extractJsonObject(raw: String): String {
         val trimmed = raw.trim()
-        // Strip markdown code fences if present
-        val unfenced = trimmed
-            .removePrefix("```json")
-            .removePrefix("```JSON")
-            .removePrefix("```")
-            .removeSuffix("```")
-            .trim()
+        if (trimmed.startsWith("{")) {
+            extractBalancedJsonObjectOrNull(trimmed, 0)?.let { candidate ->
+                if (isValidJsonObject(candidate)) return candidate
+            }
+        }
 
-        val start = unfenced.indexOf('{')
-        if (start < 0) throw IllegalArgumentException("No JSON object found in model output: ${raw.take(200)}")
+        // Check fenced code blocks, preferring ```json blocks over arbitrary fences.
+        val fencedBlocks = extractFencedBlocks(trimmed)
+        for ((lang, body) in fencedBlocks.sortedByDescending { it.first.equals("json", ignoreCase = true) }) {
+            findFirstValidJsonObject(body)?.let { return it }
+            if (lang.equals("json", ignoreCase = true)) {
+                extractBalancedJsonObjectOrNull(body, 0)?.let { return it }
+            }
+        }
+
+        findFirstValidJsonObject(trimmed)?.let { return it }
+
+        return extractBalancedJsonObjectOrNull(trimmed, 0)
+            ?: throw IllegalArgumentException("No valid JSON object found in model output: ${raw.take(200)}")
+    }
+
+    private fun extractFencedBlocks(text: String): List<Pair<String, String>> {
+        val blocks = mutableListOf<Pair<String, String>>()
+        var searchFrom = 0
+        while (searchFrom < text.length) {
+            val openIdx = text.indexOf("```", searchFrom)
+            if (openIdx < 0) break
+            val nlIdx = text.indexOf('\n', openIdx + 3)
+            val lang: String
+            val bodyStart: Int
+            if (nlIdx >= 0) {
+                lang = text.substring(openIdx + 3, nlIdx).trim()
+                bodyStart = nlIdx + 1
+            } else {
+                val rest = text.substring(openIdx + 3)
+                lang = if (rest.startsWith("json", ignoreCase = true)) "json" else ""
+                bodyStart = openIdx + 3 + lang.length
+            }
+            val closeIdx = text.indexOf("```", bodyStart)
+            val bodyEnd = if (closeIdx >= 0) closeIdx else text.length
+            blocks.add(lang to text.substring(bodyStart, bodyEnd))
+            searchFrom = if (closeIdx >= 0) closeIdx + 3 else text.length
+        }
+        return blocks
+    }
+
+    private const val MAX_JSON_CANDIDATE_STARTS = 64
+
+    private fun findFirstValidJsonObject(text: String): String? {
+        var idx = text.indexOf('{')
+        var attempts = 0
+        while (idx >= 0 && idx < text.length && attempts < MAX_JSON_CANDIDATE_STARTS) {
+            attempts++
+            val candidate = extractBalancedJsonObjectOrNull(text, idx)
+            if (candidate != null && isValidJsonObject(candidate)) {
+                return candidate
+            }
+            idx = text.indexOf('{', idx + 1)
+        }
+        return null
+    }
+
+    private fun isValidJsonObject(candidate: String): Boolean {
+        return runCatching {
+            lenientJson.parseToJsonElement(candidate) is JsonObject
+        }.getOrDefault(false)
+    }
+
+    private fun extractBalancedJsonObjectOrNull(text: String, fromIndex: Int = 0): String? {
+        val start = text.indexOf('{', fromIndex)
+        if (start < 0) return null
 
         var depth = 0
         var inString = false
         var escape = false
-        for (i in start until unfenced.length) {
-            val c = unfenced[i]
+        for (i in start until text.length) {
+            val c = text[i]
             if (escape) {
                 escape = false
                 continue
@@ -234,11 +359,11 @@ object LlmResponseParser {
                 else if (c == '}') {
                     depth--
                     if (depth == 0) {
-                        return unfenced.substring(start, i + 1)
+                        return text.substring(start, i + 1)
                     }
                 }
             }
         }
-        throw IllegalArgumentException("Unclosed JSON object in model output: ${raw.take(200)}")
+        return null
     }
 }

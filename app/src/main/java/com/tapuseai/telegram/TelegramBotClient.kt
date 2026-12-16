@@ -6,13 +6,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
@@ -67,11 +67,12 @@ class TelegramBotClient(
             .get()
             .build()
         executeChecked(req) { body ->
-            val root = LlmResponseParser.lenientJson.parseToJsonElement(body).jsonObject
-            val result = root["result"]?.jsonObject
+            val root = LlmResponseParser.lenientJson.parseToJsonElement(body) as? JsonObject
+                ?: throw IOException("Telegram getMe response is not a JSON object")
+            val result = root["result"] as? JsonObject
                 ?: throw IOException("Telegram getMe missing result")
-            val username = result["username"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val firstName = result["first_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val username = (result["username"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val firstName = (result["first_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             if (username.isNotEmpty()) "@$username ($firstName)" else firstName.ifEmpty { "Bot connected" }
         }
     }
@@ -109,14 +110,15 @@ class TelegramBotClient(
             .get()
             .build()
         val filePath = executeChecked(getFileReq) { body ->
-            val root = LlmResponseParser.lenientJson.parseToJsonElement(body).jsonObject
-            val result = root["result"]?.jsonObject
+            val root = LlmResponseParser.lenientJson.parseToJsonElement(body) as? JsonObject
+                ?: throw IOException("Telegram getFile response is not a JSON object")
+            val result = root["result"] as? JsonObject
                 ?: throw IOException("Telegram getFile missing result")
-            val size = result["file_size"]?.jsonPrimitive?.longOrNull ?: 0L
+            val size = (result["file_size"] as? JsonPrimitive)?.longOrNull ?: 0L
             if (size > maxBytes) {
                 throw IOException("Voice file too large (${size / 1024}KB > ${maxBytes / 1024}KB limit)")
             }
-            result["file_path"]?.jsonPrimitive?.contentOrNull
+            (result["file_path"] as? JsonPrimitive)?.contentOrNull
                 ?: throw IOException("Telegram getFile missing file_path")
         }
 
@@ -147,7 +149,15 @@ class TelegramBotClient(
     }
 
     fun cancelAll() {
-        runCatching { client.dispatcher.cancelAll() }
+        runCatching {
+            val dispatcher = client.dispatcher
+            dispatcher.queuedCalls()
+                .filter { it.request().tag(TelegramBotClient::class.java) === this }
+                .forEach { it.cancel() }
+            dispatcher.runningCalls()
+                .filter { it.request().tag(TelegramBotClient::class.java) === this }
+                .forEach { it.cancel() }
+        }
     }
 
     private fun apiBase(): String = "https://api.telegram.org/bot${botToken.trim()}"
@@ -174,7 +184,10 @@ class TelegramBotClient(
     }
 
     private suspend fun awaitResponse(request: Request): Response {
-        val call = client.newCall(request)
+        val taggedRequest = request.newBuilder()
+            .tag(TelegramBotClient::class.java, this)
+            .build()
+        val call = client.newCall(taggedRequest)
         return suspendCancellableCoroutine { cont ->
             cont.invokeOnCancellation {
                 runCatching { call.cancel() }
@@ -204,11 +217,15 @@ class TelegramBotClient(
         private const val MAX_TELEGRAM_MESSAGE_CHARS = 3900
         private const val MAX_VOICE_BYTES = 8L * 1024L * 1024L // 8 MB
 
-        fun defaultLongPollClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
-            .build()
+        private val sharedLongPollClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .writeTimeout(20, TimeUnit.SECONDS)
+                .build()
+        }
+
+        fun defaultLongPollClient(): OkHttpClient = sharedLongPollClient
 
         fun sanitizeTokenFromError(message: String, token: String): String {
             val cleanTok = token.trim()
@@ -236,37 +253,38 @@ class TelegramBotClient(
         }
 
         internal fun parseUpdatesBatchJson(bodyStr: String): UpdatesBatch {
-            val root = LlmResponseParser.lenientJson.parseToJsonElement(bodyStr).jsonObject
-            if (root["ok"]?.jsonPrimitive?.booleanOrNull == false) {
-                val desc = root["description"]?.jsonPrimitive?.contentOrNull ?: "Telegram ok=false"
+            val root = LlmResponseParser.lenientJson.parseToJsonElement(bodyStr) as? JsonObject
+                ?: throw IOException("Telegram response is not a JSON object")
+            if ((root["ok"] as? JsonPrimitive)?.booleanOrNull == false) {
+                val desc = (root["description"] as? JsonPrimitive)?.contentOrNull ?: "Telegram ok=false"
                 throw IOException(desc)
             }
-            val arr = root["result"]?.jsonArray ?: return UpdatesBatch(emptyList(), null)
+            val arr = root["result"] as? JsonArray ?: return UpdatesBatch(emptyList(), null)
             val out = mutableListOf<TelegramIncomingMessage>()
             var maxUpdateId: Long? = null
             for (item in arr) {
-                val obj = item.jsonObject
-                val updateId = obj["update_id"]?.jsonPrimitive?.longOrNull ?: continue
+                val obj = item as? JsonObject ?: continue
+                val updateId = (obj["update_id"] as? JsonPrimitive)?.longOrNull ?: continue
                 // Always track maxUpdateId across ALL updates (stickers, photos, reactions, etc.)
                 // so the polling offset advances and never enters a 0ms hot-loop.
                 maxUpdateId = if (maxUpdateId == null) updateId else maxOf(maxUpdateId, updateId)
-                val msg = obj["message"]?.jsonObject ?: continue
-                val chatId = msg["chat"]?.jsonObject?.get("id")?.jsonPrimitive?.longOrNull ?: continue
-                val from = msg["from"]?.jsonObject
-                val firstName = from?.get("first_name")?.jsonPrimitive?.contentOrNull.orEmpty()
-                val username = from?.get("username")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val msg = obj["message"] as? JsonObject ?: continue
+                val chatId = ((msg["chat"] as? JsonObject)?.get("id") as? JsonPrimitive)?.longOrNull ?: continue
+                val from = msg["from"] as? JsonObject
+                val firstName = (from?.get("first_name") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val username = (from?.get("username") as? JsonPrimitive)?.contentOrNull.orEmpty()
                 val sender = firstName.ifBlank { username.ifBlank { "user:$chatId" } }
 
-                val text = msg["text"]?.jsonPrimitive?.contentOrNull
-                    ?: msg["caption"]?.jsonPrimitive?.contentOrNull
+                val text = (msg["text"] as? JsonPrimitive)?.contentOrNull
+                    ?: (msg["caption"] as? JsonPrimitive)?.contentOrNull
 
-                val voiceObj = msg["voice"]?.jsonObject ?: msg["audio"]?.jsonObject
-                val voice = voiceObj?.get("file_id")?.jsonPrimitive?.contentOrNull?.let { fid ->
+                val voiceObj = (msg["voice"] as? JsonObject) ?: (msg["audio"] as? JsonObject)
+                val voice = (voiceObj?.get("file_id") as? JsonPrimitive)?.contentOrNull?.let { fid ->
                     TelegramVoiceAttachment(
                         fileId = fid,
-                        mimeType = voiceObj["mime_type"]?.jsonPrimitive?.contentOrNull ?: "audio/ogg",
-                        durationSec = voiceObj["duration"]?.jsonPrimitive?.intOrNull ?: 0,
-                        fileSizeBytes = voiceObj["file_size"]?.jsonPrimitive?.longOrNull ?: 0L
+                        mimeType = (voiceObj["mime_type"] as? JsonPrimitive)?.contentOrNull ?: "audio/ogg",
+                        durationSec = (voiceObj["duration"] as? JsonPrimitive)?.intOrNull ?: 0,
+                        fileSizeBytes = (voiceObj["file_size"] as? JsonPrimitive)?.longOrNull ?: 0L
                     )
                 }
 

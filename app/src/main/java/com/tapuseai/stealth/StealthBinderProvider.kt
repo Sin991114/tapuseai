@@ -33,7 +33,7 @@ class StealthBinderProvider : ContentProvider() {
 
         val ctx = context
         if (ctx != null) {
-            ShellServiceBridge.ensureInitialized(ctx)
+            ShellServiceBridge.ensureInitialized(ctx, triggerAutoRebind = false)
         }
 
         val authToken = payload.getString(EXTRA_AUTH_TOKEN)

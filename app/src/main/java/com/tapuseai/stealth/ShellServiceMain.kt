@@ -15,15 +15,13 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.lang.reflect.InvocationTargetException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.concurrent.Executors
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 
 /**
@@ -58,15 +56,11 @@ object ShellServiceMain {
     private val rebindExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "tapuseai-rebind-push").apply { isDaemon = true }
     }
-    private val controlExecutor = ThreadPoolExecutor(
-        0,
-        4,
-        30L,
-        TimeUnit.SECONDS,
-        LinkedBlockingQueue(16)
-    ) { runnable ->
-        Thread(runnable, "tapuseai-control-worker").apply { isDaemon = true }
-    }
+    private val controlExecutor = createControlExecutor(
+        maxWorkers = 4,
+        queueCapacity = 16,
+        keepAliveSeconds = 30L
+    )
 
     @JvmStatic
     @Keep
@@ -102,7 +96,7 @@ object ShellServiceMain {
             ServerSocket(0, 4, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to bind loopback control socket: ${t.message}")
-            runCatching { service.releaseDisplay() }
+            runCatching { service.shutdownForExit() }
             exitProcess(5)
         }
         controlServerSocket = serverSocket
@@ -127,7 +121,7 @@ object ShellServiceMain {
         if (!pushed) {
             Log.e(TAG, "Initial Binder registration to $authority failed; exiting")
             runCatching { serverSocket.close() }
-            runCatching { service.releaseDisplay() }
+            runCatching { service.shutdownForExit() }
             exitProcess(6)
         }
 
@@ -264,22 +258,29 @@ object ShellServiceMain {
 
         if (shouldShutdown) {
             runCatching { serverSocket.close() }
-            runCatching { controlExecutor.shutdownNow() }
+            // Use shutdown() (not shutdownNow()) before service.shutdownForExit(): this runs on a
+            // controlExecutor worker thread, so shutdownNow() would interrupt the current thread
+            // and cause Process.waitFor() inside companiondevice disassociate to abort immediately
+            // with InterruptedException.
+            runCatching { controlExecutor.shutdown() }
             runCatching { rebindExecutor.shutdownNow() }
-            runCatching { service.destroy() }
+            runCatching { service.shutdownForExit() }
+            runCatching { controlExecutor.shutdownNow() }
             exitProcess(0)
         } else if (shouldRebind) {
-            rebindExecutor.execute {
-                val ok = pushBinderWithRetries(
-                    authority = authority,
-                    service = service,
-                    authToken = config.authToken,
-                    versionCode = config.expectedVersionCode,
-                    rebindPort = rebindPort,
-                    maxAttempts = 2
-                )
-                if (!ok) {
-                    Log.w(TAG, "REBIND push to $authority failed")
+            runCatching {
+                rebindExecutor.execute {
+                    val ok = pushBinderWithRetries(
+                        authority = authority,
+                        service = service,
+                        authToken = config.authToken,
+                        versionCode = config.expectedVersionCode,
+                        rebindPort = rebindPort,
+                        maxAttempts = 2
+                    )
+                    if (!ok) {
+                        Log.w(TAG, "REBIND push to $authority failed")
+                    }
                 }
             }
         }
@@ -304,7 +305,12 @@ object ShellServiceMain {
                 )
                 return true
             } catch (t: Throwable) {
-                Log.w(TAG, "Binder push attempt $attempt/$maxAttempts failed: ${t.message}")
+                val rootCause = (t as? InvocationTargetException)?.targetException ?: t
+                Log.w(
+                    TAG,
+                    "Binder push attempt $attempt/$maxAttempts failed: " +
+                        "${rootCause.javaClass.simpleName}: ${rootCause.message}"
+                )
                 if (attempt < maxAttempts) {
                     runCatching { Thread.sleep(INITIAL_PUSH_RETRY_DELAY_MS) }
                 }

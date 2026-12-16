@@ -316,6 +316,120 @@ class AdbEdgeCaseRegressionTest {
         assertFalse((modWords[63] ushr 31) != 0)
     }
 
+    @Test
+    fun failedFirstTimePairingWithPersistedKeyRemainsUnpairedAfterRestart() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val storage = InMemoryAdbKeyStorage()
+            val keyManager = AdbKeyManager(storage)
+            // First-time pair() generates and persists an RSA keypair before network/code auth fails
+            keyManager.getOrCreateIdentity()
+            assertTrue(keyManager.hasPersistedIdentity())
+
+            // Simulate app restart with persisted RSA key but no stealth_paired="true" flag
+            val restartedCoordinator = StealthBridgeCoordinator(
+                storage = storage,
+                keyManager = AdbKeyManager(storage),
+                transport = UnusedTransport,
+                discovery = EmptyDiscovery,
+                controlClient = object : StealthDaemonControlClient {
+                    override suspend fun sendPing(port: Int, rebindToken: String): Boolean = false
+                    override suspend fun sendRebind(port: Int, rebindToken: String): Boolean = false
+                    override suspend fun sendShutdown(port: Int, rebindToken: String): Boolean = false
+                },
+                packageNameProvider = { "com.tapuseai" },
+                expectedVersionCodeProvider = { 13 },
+                scope = scope
+            )
+            restartedCoordinator.ensureInitialized()
+
+            val status = restartedCoordinator.status.value
+            assertFalse("Unpaired keypair must not report paired=true after restart", status.paired)
+            assertEquals(StealthConnectionState.UNPAIRED, status.connectionState)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun staleDaemonBinderRegistrationCannotHijackPendingReactivation() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val staleAuth = "5".repeat(64)
+            val staleRebind = "6".repeat(64)
+            val storage = InMemoryAdbKeyStorage().apply {
+                putString("stealth_paired", "true")
+                putString("stealth_active_auth_token", staleAuth)
+                putString("stealth_rebind_token", staleRebind)
+                putString("stealth_rebind_port", "54321")
+            }
+
+            val staleHandle = FakeBinderHandle(displayId = 3)
+            val freshHandle = FakeBinderHandle(displayId = 22)
+            lateinit var coordinator: StealthBridgeCoordinator
+            var freshAuth = ""
+
+            val transport = object : StealthAdbTransport {
+                override suspend fun pair(host: String, port: Int, pairingCode: String, timeoutMs: Long): PairingResult =
+                    error("unused")
+
+                override suspend fun exec(host: String, port: Int, command: String, timeoutMs: Long): ShellExecResult {
+                    val regex = Regex("printf '%s\\\\n%s\\\\n%s\\\\n%d\\\\n' '([0-9a-fA-F]+)' '([0-9a-fA-F]+)' '[^']+' (\\d+)")
+                    val match = regex.find(command) ?: error("Unexpected command: $command")
+                    freshAuth = match.groupValues[1]
+                    val versionCode = match.groupValues[3].toInt()
+
+                    // Dying old daemon races in with its stale authToken first: must be rejected/ignored
+                    assertFalse("Stale daemon token must be rejected while awaiting fresh token", coordinator.verifyAuthToken(staleAuth))
+                    coordinator.onBinderRegistered(
+                        handle = staleHandle,
+                        versionCode = versionCode,
+                        pid = 24999,
+                        rebindPort = 54321,
+                        authToken = staleAuth
+                    )
+
+                    // Fresh daemon now registers with the pending token
+                    assertTrue(coordinator.verifyAuthToken(freshAuth))
+                    coordinator.onBinderRegistered(
+                        handle = freshHandle,
+                        versionCode = versionCode,
+                        pid = 25005,
+                        rebindPort = 57777,
+                        authToken = freshAuth
+                    )
+                    return ShellExecResult(0, "", "")
+                }
+            }
+
+            coordinator = StealthBridgeCoordinator(
+                storage = storage,
+                keyManager = AdbKeyManager(storage),
+                transport = transport,
+                discovery = EmptyDiscovery,
+                controlClient = object : StealthDaemonControlClient {
+                    override suspend fun sendPing(port: Int, rebindToken: String): Boolean = false
+                    override suspend fun sendRebind(port: Int, rebindToken: String): Boolean = false
+                    override suspend fun sendShutdown(port: Int, rebindToken: String): Boolean = true
+                },
+                packageNameProvider = { "com.tapuseai" },
+                expectedVersionCodeProvider = { 13 },
+                scope = scope
+            )
+
+            val res = withTimeout(5_000L) {
+                coordinator.reactivateOverWifi(manualConnectPort = 41234)
+            }
+            assertTrue(res.isSuccess)
+            assertEquals(22, coordinator.status.value.activeDisplayId)
+            assertEquals("57777", storage.getString("stealth_rebind_port"))
+            assertTrue(coordinator.verifyAuthToken(freshAuth))
+            assertFalse(coordinator.verifyAuthToken(staleAuth))
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private class FakeBinderHandle(private val displayId: Int) : StealthBinderHandle {
         private val proxyService: IVirtualDisplayService = Proxy.newProxyInstance(
             IVirtualDisplayService::class.java.classLoader,

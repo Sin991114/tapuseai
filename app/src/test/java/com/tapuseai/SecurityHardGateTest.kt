@@ -542,4 +542,84 @@ class SecurityHardGateTest {
             DisplayWindowSecurityParser.parseDumpsysWindows(eolSecureDump, 14).hasSecureWindow
         )
     }
+
+    @Test
+    fun dumpsysParserHandlesUnprefixedAllAlphaHexAndSamsungTrailingSection() {
+        // Unprefixed lowercase all-alpha hex `fl=feaa` has 0x2000 (FLAG_SECURE) bit set (0xfeaa & 0x2000 != 0)
+        val allAlphaSecure = """
+            Window #1 Window{abc u0 com.example.alpha/.Main}:
+              mDisplayId=14
+              mOwnerPackageName=com.example.alpha
+              mAttrs={(0,0)(fillxfill) fl=feaa}
+              mViewVisibility=0x0 mHasSurface=true isOnScreen=true
+        """.trimIndent()
+        assertTrue(
+            "All-alpha lowercase hex fl=feaa (bit 0x2000 set) must be detected as FLAG_SECURE",
+            DisplayWindowSecurityParser.parseDumpsysWindows(allAlphaSecure, 14).hasSecureWindow
+        )
+
+        // Unprefixed lowercase all-alpha hex without 0x2000 bit (0xdead & 0x2000 == 0) must NOT trigger
+        val allAlphaNonSecure = """
+            Window #1 Window{abc u0 com.example.alpha/.Main}:
+              mDisplayId=14
+              mOwnerPackageName=com.example.alpha
+              mAttrs={(0,0)(fillxfill) fl=dead}
+              mViewVisibility=0x0 mHasSurface=true isOnScreen=true
+        """.trimIndent()
+        assertFalse(
+            "fl=dead (bit 0x2000 clear) must not trigger FLAG_SECURE",
+            DisplayWindowSecurityParser.parseDumpsysWindows(allAlphaNonSecure, 14).hasSecureWindow
+        )
+
+        // Uppercase symbolic flag name `FEED` (which happens to be valid hex with 0x2000 set) must NOT false-trigger
+        val uppercaseSymbolic = """
+            Window #1 Window{abc u0 com.example.sym/.Main}:
+              mDisplayId=14
+              mOwnerPackageName=com.example.sym
+              mAttrs={(0,0)(fillxfill) fl=FEED LAYOUT_IN_SCREEN}
+              mViewVisibility=0x0 mHasSurface=true isOnScreen=true
+        """.trimIndent()
+        assertFalse(
+            "Uppercase symbolic token FEED must not be parsed as hex FLAG_SECURE",
+            DisplayWindowSecurityParser.parseDumpsysWindows(uppercaseSymbolic, 14).hasSecureWindow
+        )
+
+        // Samsung One UI 8 appends `Hiding System Alert Windows:` after the last `Window #N` block;
+        // a secure window on another display inside that trailing section must NOT bleed into display #14.
+        val samsungTrailingDump = """
+            Window #1 Window{abc u0 com.android.settings/.Settings}:
+              mDisplayId=14
+              mOwnerPackageName=com.android.settings
+              mAttrs={(0,0)(fillxfill)
+                fl=81810300
+                sfl=100001}
+              mViewVisibility=0x0 mHasSurface=true isOnScreen=true
+
+              Hiding System Alert Windows:
+              #1 Window{def u0 com.example.bank/.Vault}:
+                mDisplayId=0
+                mOwnerPackageName=com.example.bank
+                mAttrs={(0,0)(fillxfill)
+                  fl=81812100}
+        """.trimIndent()
+        val parsed = DisplayWindowSecurityParser.parseDumpsysWindows(samsungTrailingDump, 14)
+        assertFalse("Trailing Hiding System Alert Windows section must not contaminate display #14", parsed.isBlocked)
+        assertEquals(listOf("com.android.settings"), parsed.activePackages)
+
+        // One UI 8 also appends `WindowContextListenerController:` and `WINDOW MANAGER EXTENSION`
+        val samsungExtensionDump = """
+            Window #1 Window{abc u0 com.android.settings/.Settings}:
+              mDisplayId=14
+              mOwnerPackageName=com.android.settings
+              mAttrs={(0,0)(fillxfill) fl=81810300}
+              mViewVisibility=0x0 mHasSurface=true isOnScreen=true
+
+            WindowContextListenerController:
+              mAttrs={(0,0) fl=81812100}
+            WINDOW MANAGER EXTENSION
+              mSecure=true
+        """.trimIndent()
+        val parsedExt = DisplayWindowSecurityParser.parseDumpsysWindows(samsungExtensionDump, 14)
+        assertFalse("Trailing WindowContextListenerController/WINDOW MANAGER sections must not contaminate display #14", parsedExt.isBlocked)
+    }
 }

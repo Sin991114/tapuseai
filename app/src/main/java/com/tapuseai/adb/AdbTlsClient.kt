@@ -13,11 +13,14 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
@@ -103,9 +106,13 @@ data class AdbPacket(
             if (dataLength > 0) {
                 input.readFully(data)
             }
-            val actualCheck = computeChecksum(data)
-            if (actualCheck != dataCheck) {
-                throw IOException("ADB packet checksum mismatch: expected $dataCheck, got $actualCheck")
+            // AOSP ADB protocol >= 0x01000001 (A_VERSION_SKIP_CHECKSUM) sets data_check = 0
+            // on all packets; only validate checksum when peer sends a non-zero data_check.
+            if (dataCheck != 0) {
+                val actualCheck = computeChecksum(data)
+                if (actualCheck != dataCheck) {
+                    throw IOException("ADB packet checksum mismatch: expected $dataCheck, got $actualCheck")
+                }
             }
             return AdbPacket(command = command, arg0 = arg0, arg1 = arg1, data = data)
         }
@@ -254,7 +261,7 @@ class AdbTlsSession internal constructor(
                 AdbTlsClient.A_CLSE -> {
                     if (packet.arg1 == localId) {
                         if (packet.arg0 != 0) {
-                            sendPacket(AdbPacket(AdbTlsClient.A_CLSE, localId, packet.arg0))
+                            runCatching { sendPacket(AdbPacket(AdbTlsClient.A_CLSE, localId, packet.arg0)) }
                         }
                         return null
                     }
@@ -283,7 +290,9 @@ class AdbTlsSession internal constructor(
                 }
                 AdbTlsClient.A_CLSE -> {
                     if (packet.arg1 == localId || packet.arg0 == remoteId) {
-                        sendPacket(AdbPacket(AdbTlsClient.A_CLSE, localId, remoteId))
+                        // Peer may immediately close the socket right after sending A_CLSE;
+                        // never discard a completed shell result if the final CLSE ack fails.
+                        runCatching { sendPacket(AdbPacket(AdbTlsClient.A_CLSE, localId, remoteId)) }
                         break
                     }
                 }
@@ -329,11 +338,13 @@ class AdbTlsClient(
             withContext(Dispatchers.IO) {
                 val timeoutInt = timeoutMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 val rawSocket = Socket()
-                var activeSocket: Socket = rawSocket
+                val activeSocketRef = AtomicReference<Socket>(rawSocket)
                 val job = coroutineContext[Job]
-                val cancelHandle = job?.invokeOnCompletion {
-                    runCatching { activeSocket.close() }
-                    runCatching { rawSocket.close() }
+                val cancelHandle = job?.invokeOnCompletion { cause ->
+                    if (cause != null) {
+                        runCatching { activeSocketRef.get().close() }
+                        runCatching { rawSocket.close() }
+                    }
                 }
                 try {
                     rawSocket.connect(InetSocketAddress(host, port), timeoutInt)
@@ -367,7 +378,7 @@ class AdbTlsClient(
                         val sslSocket = try {
                             val upgraded = sslContext.socketFactory
                                 .createSocket(rawSocket, host, port, true) as SSLSocket
-                            activeSocket = upgraded
+                            activeSocketRef.set(upgraded)
                             upgraded.soTimeout = timeoutInt
                             val preferred = listOf("TLSv1.3", "TLSv1.2")
                                 .filter { it in upgraded.supportedProtocols }
@@ -377,11 +388,13 @@ class AdbTlsClient(
                             upgraded.startHandshake()
                             upgraded
                         } catch (e: SSLException) {
+                            coroutineContext.ensureActive()
                             throw AdbAuthRejectedException(
                                 "Device rejected saved ADB key — please re-pair in Settings",
                                 e
                             )
                         } catch (e: EOFException) {
+                            coroutineContext.ensureActive()
                             throw AdbAuthRejectedException(
                                 "Device rejected saved ADB key — please re-pair in Settings",
                                 e
@@ -394,11 +407,13 @@ class AdbTlsClient(
                         response = try {
                             AdbPacket.readFrom(currentInput)
                         } catch (e: SSLException) {
+                            coroutineContext.ensureActive()
                             throw AdbAuthRejectedException(
                                 "Device rejected saved ADB key — please re-pair in Settings",
                                 e
                             )
                         } catch (e: EOFException) {
+                            coroutineContext.ensureActive()
                             throw AdbAuthRejectedException(
                                 "Device rejected saved ADB key — please re-pair in Settings",
                                 e
@@ -431,18 +446,19 @@ class AdbTlsClient(
 
                     AdbTlsSession(
                         closeAction = {
-                            runCatching { activeSocket.close() }
+                            runCatching { activeSocketRef.get().close() }
                             runCatching { rawSocket.close() }
                         },
-                        setSoTimeoutAction = { ms -> activeSocket.soTimeout = ms },
+                        setSoTimeoutAction = { ms -> activeSocketRef.get().soTimeout = ms },
                         input = currentInput,
                         output = currentOutput,
                         maxData = negotiatedMaxData,
                         supportsShellV2 = supportsShellV2
                     )
                 } catch (t: Throwable) {
-                    runCatching { activeSocket.close() }
+                    runCatching { activeSocketRef.get().close() }
                     runCatching { rawSocket.close() }
+                    coroutineContext.ensureActive()
                     throw t
                 } finally {
                     cancelHandle?.dispose()
@@ -466,7 +482,7 @@ class AdbTlsClient(
         }
     }
 
-    private fun handleBoundedAuthFallback(
+    private suspend fun handleBoundedAuthFallback(
         initialAuthPacket: AdbPacket,
         identity: AdbIdentity,
         input: DataInputStream,
@@ -500,11 +516,13 @@ class AdbTlsClient(
             packet = try {
                 AdbPacket.readFrom(input)
             } catch (e: SSLException) {
+                currentCoroutineContext().ensureActive()
                 throw AdbAuthRejectedException(
                     "Device rejected saved ADB key — please re-pair in Settings",
                     e
                 )
             } catch (e: EOFException) {
+                currentCoroutineContext().ensureActive()
                 throw AdbAuthRejectedException(
                     "Device rejected saved ADB key — please re-pair in Settings",
                     e
@@ -529,13 +547,13 @@ class AdbTlsClient(
         const val DEFAULT_TIMEOUT_MS = 10_000L
         const val DEFAULT_MAX_DATA = 1048576
 
-        const val A_CNXN = 0x4E584E43
-        const val A_STLS = 0x53544C53
-        const val A_AUTH = 0x48545541
-        const val A_OPEN = 0x4E45504F
-        const val A_OKAY = 0x59414B4F
-        const val A_WRTE = 0x45545257
-        const val A_CLSE = 0x45534C43
+        const val A_CNXN = 0x4E584E43 // "CNXN" little-endian
+        const val A_STLS = 0x534C5453 // "STLS" little-endian (AOSP adb.h)
+        const val A_AUTH = 0x48545541 // "AUTH" little-endian
+        const val A_OPEN = 0x4E45504F // "OPEN" little-endian
+        const val A_OKAY = 0x59414B4F // "OKAY" little-endian
+        const val A_WRTE = 0x45545257 // "WRTE" little-endian
+        const val A_CLSE = 0x45534C43 // "CLSE" little-endian
 
         const val A_VERSION = 0x01000001
         const val A_STLS_VERSION = 0x01000000

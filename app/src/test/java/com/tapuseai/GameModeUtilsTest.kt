@@ -53,4 +53,29 @@ class GameModeUtilsTest {
         assertEquals(1408f, px, 0.5f)
         assertEquals(450f, py, 0.5f)
     }
+
+    @Test
+    fun gameLlmDownscaleFromLandscapeCaptureFitsTwo512pxVisionTiles() {
+        val (capW, capH) = GameModeUtils.computeScaledSize(
+            GameModeUtils.LANDSCAPE_WIDTH,
+            GameModeUtils.LANDSCAPE_HEIGHT,
+            GameModeUtils.GAME_OCR_CAPTURE_LONG_EDGE
+        )
+        assertEquals(1280, capW)
+        assertEquals(720, capH)
+
+        val (outW, outH) = GameModeUtils.computeScaledSize(
+            capW,
+            capH,
+            GameModeUtils.GAME_LLM_MAX_LONG_EDGE
+        )
+        assertEquals(GameModeUtils.GAME_LLM_MAX_LONG_EDGE, outW)
+        assertEquals(511, outH)
+        assertTrue("Width must fit within 2x512px vision tiles", outW <= 1024)
+        assertTrue("Height must fit within 1x512px vision tile row", outH <= 512)
+
+        // Never upscales smaller images and clamps degenerate inputs safely
+        assertEquals(640 to 360, GameModeUtils.computeScaledSize(640, 360, 1280))
+        assertEquals(1 to 1, GameModeUtils.computeScaledSize(0, -10, 0))
+    }
 }

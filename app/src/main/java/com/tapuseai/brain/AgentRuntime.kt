@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 data class AgentUiState(
     val activeRunId: String? = null,
@@ -63,6 +64,8 @@ object AgentRuntime {
     private const val PARKED_DISPLAY_IDLE_TIMEOUT_MS = 5 * 60_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val runtimeLock = Any()
+    private val runGeneration = AtomicLong(0L)
     private var activeJob: Job? = null
     private var idleCleanupJob: Job? = null
     private var activeStealthDriver: VirtualDisplayDriver? = null
@@ -87,18 +90,21 @@ object AgentRuntime {
     fun init(context: Context) {
         ShellServiceBridge.ensureInitialized(context)
         if (historyRepo != null) return
-        val repo = TaskHistoryRepository(context.applicationContext)
-        historyRepo = repo
-        val loaded = repo.loadAll().map { rec ->
-            if (rec.status == TaskRunStatus.RUNNING) {
-                rec.copy(
-                    status = TaskRunStatus.STOPPED,
-                    finishedAtMs = rec.finishedAtMs ?: System.currentTimeMillis()
-                )
-            } else rec
+        synchronized(runtimeLock) {
+            if (historyRepo != null) return
+            val repo = TaskHistoryRepository(context.applicationContext)
+            historyRepo = repo
+            val loaded = repo.loadAll().map { rec ->
+                if (rec.status == TaskRunStatus.RUNNING) {
+                    rec.copy(
+                        status = TaskRunStatus.STOPPED,
+                        finishedAtMs = rec.finishedAtMs ?: System.currentTimeMillis()
+                    )
+                } else rec
+            }
+            loaded.forEach { if (it.status == TaskRunStatus.STOPPED) repo.upsert(it) }
+            _history.value = loaded
         }
-        loaded.forEach { if (it.status == TaskRunStatus.STOPPED) repo.upsert(it) }
-        _history.value = loaded
     }
 
     fun selectRun(runId: String?) {
@@ -106,27 +112,52 @@ object AgentRuntime {
     }
 
     fun deleteRun(runId: String) {
-        if (_state.value.isRunning && _state.value.activeRunId == runId) return
-        if (activeStealthSessionId == runId) {
+        val shouldCloseParked = synchronized(runtimeLock) {
+            if (_state.value.isRunning && _state.value.activeRunId == runId) return
+            activeStealthSessionId == runId
+        }
+        if (shouldCloseParked) {
             closeBackgroundScreen()
         }
-        val updated = historyRepo?.delete(runId) ?: _history.value.filterNot { it.id == runId }
-        _history.value = updated
+        synchronized(runtimeLock) {
+            val updated = historyRepo?.delete(runId) ?: _history.value.filterNot { it.id == runId }
+            _history.value = updated
+            if (currentRecord?.id == runId) {
+                currentRecord = null
+            }
+        }
         if (_selectedRunId.value == runId) {
             _selectedRunId.value = null
         }
     }
 
     fun closeBackgroundScreen() {
-        idleCleanupJob?.cancel()
-        idleCleanupJob = null
-        cleanupStealthDriver()
-        _state.update {
-            it.copy(
-                parkedStealthSessionId = null,
-                virtualDisplayId = -1
-            )
+        closeBackgroundScreenInternal(expectedGeneration = null)
+    }
+
+    private fun closeBackgroundScreenInternal(expectedGeneration: Long?) {
+        val idleJobToCancel: Job?
+        val driverToCleanup: VirtualDisplayDriver?
+        synchronized(runtimeLock) {
+            if (expectedGeneration != null &&
+                (runGeneration.get() != expectedGeneration || _state.value.isRunning)
+            ) {
+                return
+            }
+            idleJobToCancel = idleCleanupJob
+            idleCleanupJob = null
+            driverToCleanup = activeStealthDriver
+            activeStealthDriver = null
+            activeStealthSessionId = null
+            _state.update {
+                it.copy(
+                    parkedStealthSessionId = null,
+                    virtualDisplayId = -1
+                )
+            }
         }
+        idleJobToCancel?.cancel()
+        driverToCleanup?.let { runCatching { it.cleanup() } }
         Log.i("TapUseAI", "Closed parked background VirtualDisplay")
     }
 
@@ -176,10 +207,26 @@ object AgentRuntime {
                 ?: historyRepo?.loadAll()?.firstOrNull { it.id == id }
         }
 
-        activeJob?.cancel()
-        idleCleanupJob?.cancel()
-        idleCleanupJob = null
-        confirmationDeferred?.cancel()
+        val myGeneration: Long
+        val oldActiveJob: Job?
+        val oldIdleJob: Job?
+        val oldConfirmation: CompletableDeferred<String?>?
+        val candidateParkedDriver: VirtualDisplayDriver?
+        val candidateParkedSessionId: String?
+        synchronized(runtimeLock) {
+            myGeneration = runGeneration.incrementAndGet()
+            oldActiveJob = activeJob
+            activeJob = null
+            oldIdleJob = idleCleanupJob
+            idleCleanupJob = null
+            oldConfirmation = confirmationDeferred
+            confirmationDeferred = null
+            candidateParkedDriver = activeStealthDriver
+            candidateParkedSessionId = activeStealthSessionId
+        }
+        oldActiveJob?.cancel()
+        oldIdleJob?.cancel()
+        oldConfirmation?.cancel()
 
         val isContinuing = existingRun != null
         val runId = existingRun?.id ?: UUID.randomUUID().toString()
@@ -187,12 +234,12 @@ object AgentRuntime {
         // If starting a brand-new session or switching to a different session, release any old parked display
         val canReuseParkedDriver = isContinuing &&
             wantsStealth &&
-            activeStealthDriver != null &&
-            activeStealthSessionId == runId &&
-            activeStealthDriver!!.isDisplayAlive()
+            candidateParkedDriver != null &&
+            candidateParkedSessionId == runId &&
+            candidateParkedDriver.isDisplayAlive()
 
         if (!canReuseParkedDriver) {
-            cleanupStealthDriver()
+            cleanupStealthDriverIfGeneration(myGeneration)
         }
 
         val combinedGoalForHeuristics = if (existingRun != null) {
@@ -239,46 +286,55 @@ object AgentRuntime {
             )
         }
 
-        persistRecord(recordToRun)
-        _selectedRunId.value = runId
+        val parkedDisplayId = if (canReuseParkedDriver) candidateParkedDriver?.displayId ?: -1 else -1
+        val shouldLaunch = synchronized(runtimeLock) {
+            if (runGeneration.get() != myGeneration) {
+                false
+            } else {
+                persistRecordLocked(recordToRun)
+                _selectedRunId.value = runId
+                val previousPreview = if (isContinuing && _state.value.activeRunId == runId) {
+                    _state.value.lastSomImageBase64
+                } else null
+                _state.value = AgentUiState(
+                    activeRunId = runId,
+                    parkedStealthSessionId = if (canReuseParkedDriver) runId else null,
+                    isRunning = true,
+                    currentGoal = trimmedGoal,
+                    statusBanner = when {
+                        canReuseParkedDriver -> "Continuing Turn $nextTurnIndex on live Display #$parkedDisplayId..."
+                        isContinuing && wantsStealth -> "Resuming Turn $nextTurnIndex on hidden VirtualDisplay..."
+                        isContinuing -> "Continuing Turn $nextTurnIndex (${provider.name})..."
+                        wantsStealth -> "Starting hidden VirtualDisplay..."
+                        else -> "Starting (${provider.name})..."
+                    },
+                    activeProviderLabel = provider.name,
+                    activeTargetApp = existingRun?.lastActivePackage.orEmpty(),
+                    isStealthMode = wantsStealth,
+                    virtualDisplayId = parkedDisplayId,
+                    steps = recordToRun.steps,
+                    scratchpad = recordToRun.scratchpad,
+                    lastSomImageBase64 = previousPreview,
+                    totalPromptTokens = recordToRun.totalPromptTokens,
+                    totalOutputTokens = recordToRun.totalOutputTokens,
+                    finalSummary = recordToRun.finalSummary
+                )
+                true
+            }
+        }
+        if (!shouldLaunch) return
 
-        val previousPreview = if (isContinuing && _state.value.activeRunId == runId) {
-            _state.value.lastSomImageBase64
-        } else null
-
-        _state.value = AgentUiState(
-            activeRunId = runId,
-            parkedStealthSessionId = if (canReuseParkedDriver) runId else null,
-            isRunning = true,
-            currentGoal = trimmedGoal,
-            statusBanner = when {
-                canReuseParkedDriver -> "Continuing Turn $nextTurnIndex on live Display #${activeStealthDriver?.displayId}..."
-                isContinuing && wantsStealth -> "Resuming Turn $nextTurnIndex on hidden VirtualDisplay..."
-                isContinuing -> "Continuing Turn $nextTurnIndex (${provider.name})..."
-                wantsStealth -> "Starting hidden VirtualDisplay..."
-                else -> "Starting (${provider.name})..."
-            },
-            activeProviderLabel = provider.name,
-            activeTargetApp = existingRun?.lastActivePackage.orEmpty(),
-            isStealthMode = wantsStealth,
-            virtualDisplayId = if (canReuseParkedDriver) activeStealthDriver?.displayId ?: -1 else -1,
-            steps = recordToRun.steps,
-            scratchpad = recordToRun.scratchpad,
-            lastSomImageBase64 = previousPreview,
-            totalPromptTokens = recordToRun.totalPromptTokens,
-            totalOutputTokens = recordToRun.totalOutputTokens,
-            finalSummary = recordToRun.finalSummary
-        )
-
-        activeJob = scope.launch {
+        val launchedJob = scope.launch {
             var liveScreenReused = false
             val driver: DeviceDriver = if (wantsStealth) {
-                val existingDriver = activeStealthDriver
+                val existingDriver = synchronized(runtimeLock) {
+                    if (runGeneration.get() == myGeneration) activeStealthDriver else null
+                }
                 if (canReuseParkedDriver && existingDriver != null && existingDriver.isDisplayAlive()) {
                     liveScreenReused = true
                     val dispId = existingDriver.displayId
                     Log.i("TapUseAI", "Reusing live Stealth Display #$dispId for session=$runId turn=$nextTurnIndex")
-                    _state.update {
+                    updateStateIfGeneration(myGeneration) {
                         it.copy(
                             virtualDisplayId = dispId,
                             parkedStealthSessionId = runId,
@@ -288,11 +344,16 @@ object AgentRuntime {
                     existingDriver
                 } else {
                     val svc = ShellServiceBridge.ensureConnectedService(context.applicationContext)
+                    if (runGeneration.get() != myGeneration) return@launch
                     if (svc == null) {
                         val latestStatus = ShellServiceBridge.refreshStatus()
                         val errMsg = latestStatus.lastError?.takeIf { it.isNotBlank() }
                             ?: "Could not bind Stealth uid=2000 VirtualDisplayUserService. Open Settings and tap Reactivate (重新激活)."
-                        failCurrentRun(errMsg)
+                        failCurrentRun(
+                            errorMessage = errMsg,
+                            expectedGeneration = myGeneration,
+                            expectedRunId = runId
+                        )
                         return@launch
                     }
                     val stealth = VirtualDisplayDriver(
@@ -302,21 +363,36 @@ object AgentRuntime {
                         keepAwakeWhileLocked = settings.keepAwakeWhileLocked
                     )
                     val dispId = runCatching { stealth.ensureActiveDisplay() }.getOrElse { err ->
-                        failCurrentRun("Failed to create hidden VirtualDisplay: ${err.message}")
+                        failCurrentRun(
+                            errorMessage = "Failed to create hidden VirtualDisplay: ${err.message}",
+                            expectedGeneration = myGeneration,
+                            expectedRunId = runId
+                        )
                         return@launch
                     }
-                    activeStealthDriver = stealth
-                    activeStealthSessionId = runId
-                    _state.update {
-                        it.copy(
-                            virtualDisplayId = dispId,
-                            parkedStealthSessionId = runId,
-                            statusBanner = if (wantsLandscapeGame) {
-                                "Stealth Landscape #$dispId active"
-                            } else {
-                                "Stealth Display #$dispId active"
+                    val installed = synchronized(runtimeLock) {
+                        if (runGeneration.get() != myGeneration) {
+                            false
+                        } else {
+                            activeStealthDriver = stealth
+                            activeStealthSessionId = runId
+                            _state.update {
+                                it.copy(
+                                    virtualDisplayId = dispId,
+                                    parkedStealthSessionId = runId,
+                                    statusBanner = if (wantsLandscapeGame) {
+                                        "Stealth Landscape #$dispId active"
+                                    } else {
+                                        "Stealth Display #$dispId active"
+                                    }
+                                )
                             }
-                        )
+                            true
+                        }
+                    }
+                    if (!installed) {
+                        runCatching { stealth.cleanup() }
+                        return@launch
                     }
                     stealth
                 }
@@ -355,7 +431,7 @@ object AgentRuntime {
                     initialHistory = prev.steps.takeLast(8).map { s ->
                         "Step ${s.stepIndex}: ${s.actionSummary} -> ${if (s.success) "OK" else "FAIL"} (${s.resultSummary.take(70)}) | thought: ${s.thought.take(90)}"
                     },
-                    startingStepOffset = prev.steps.size,
+                    startingStepOffset = prev.steps.maxOfOrNull { it.stepIndex } ?: 0,
                     turnIndex = nextTurnIndex,
                     initialPromptTokens = prev.totalPromptTokens,
                     initialOutputTokens = prev.totalOutputTokens,
@@ -370,8 +446,9 @@ object AgentRuntime {
                 settings = effectiveSettings,
                 callbacks = object : BrainCallbacks {
                     override fun onStatus(banner: String) {
+                        if (runGeneration.get() != myGeneration) return
                         Log.i("TapUseAI", "STATUS: $banner")
-                        _state.update { it.copy(statusBanner = banner) }
+                        updateStateIfGeneration(myGeneration) { it.copy(statusBanner = banner) }
                     }
 
                     override fun onObservation(
@@ -380,26 +457,30 @@ object AgentRuntime {
                         isSplitScreen: Boolean,
                         activeApp: String
                     ) {
+                        if (runGeneration.get() != myGeneration) return
                         Log.i("TapUseAI", "OBS: app=$activeApp wide=$isWideScreen split=$isSplitScreen stealth=$wantsStealth img=${somBase64 != null}")
-                        if (activeApp.isNotBlank() && activeApp != "TapUseAI") {
-                            currentRecord?.let { rec ->
-                                if (rec.lastActivePackage != activeApp || (isWideScreen && !rec.isLandscapeSession)) {
-                                    persistRecord(
+                        synchronized(runtimeLock) {
+                            if (runGeneration.get() != myGeneration) return
+                            if (activeApp.isNotBlank() && activeApp != "TapUseAI") {
+                                updateCurrentRecordLocked(expectedRunId = runId) { rec ->
+                                    if (rec.lastActivePackage != activeApp || (isWideScreen && !rec.isLandscapeSession)) {
                                         rec.copy(
                                             lastActivePackage = activeApp,
                                             isLandscapeSession = rec.isLandscapeSession || isWideScreen
                                         )
-                                    )
+                                    } else {
+                                        null
+                                    }
                                 }
                             }
-                        }
-                        _state.update {
-                            it.copy(
-                                lastSomImageBase64 = somBase64 ?: it.lastSomImageBase64,
-                                isWideScreen = isWideScreen,
-                                isSplitScreen = isSplitScreen,
-                                activeTargetApp = activeApp
-                            )
+                            _state.update {
+                                it.copy(
+                                    lastSomImageBase64 = somBase64 ?: it.lastSomImageBase64,
+                                    isWideScreen = isWideScreen,
+                                    isSplitScreen = isSplitScreen,
+                                    activeTargetApp = activeApp
+                                )
+                            }
                         }
                     }
 
@@ -409,20 +490,14 @@ object AgentRuntime {
                         totalPromptTokens: Int,
                         totalOutputTokens: Int
                     ) {
+                        if (runGeneration.get() != myGeneration) return
                         Log.i(
                             "TapUseAI",
                             "T${record.turnIndex} STEP ${record.stepIndex}: ${record.actionSummary} ok=${record.success} | thought=${record.thought.take(120)} | res=${record.resultSummary.take(120)} | tok=${totalPromptTokens + totalOutputTokens}"
                         )
-                        _state.update {
-                            it.copy(
-                                steps = it.steps + record,
-                                scratchpad = scratchpadSnapshot,
-                                totalPromptTokens = totalPromptTokens,
-                                totalOutputTokens = totalOutputTokens
-                            )
-                        }
-                        currentRecord?.let { rec ->
-                            persistRecord(
+                        synchronized(runtimeLock) {
+                            if (runGeneration.get() != myGeneration) return
+                            updateCurrentRecordLocked(expectedRunId = runId) { rec ->
                                 rec.copy(
                                     updatedAtMs = System.currentTimeMillis(),
                                     steps = rec.steps + record,
@@ -430,24 +505,43 @@ object AgentRuntime {
                                     totalPromptTokens = totalPromptTokens,
                                     totalOutputTokens = totalOutputTokens
                                 )
-                            )
+                            }
+                            _state.update {
+                                it.copy(
+                                    steps = it.steps + record,
+                                    scratchpad = scratchpadSnapshot,
+                                    totalPromptTokens = totalPromptTokens,
+                                    totalOutputTokens = totalOutputTokens
+                                )
+                            }
                         }
                     }
 
                     override fun onFinished(summary: String) {
+                        if (runGeneration.get() != myGeneration) return
                         Log.i("TapUseAI", "FINISHED (T$nextTurnIndex): $summary")
                         val endMs = System.currentTimeMillis()
-                        val keepParked = wantsStealth && activeStealthDriver?.isDisplayAlive() == true
-                        if (keepParked) {
-                            scheduleIdleCleanup()
-                        } else {
-                            cleanupStealthDriver()
+                        val driverSnapshot = synchronized(runtimeLock) {
+                            if (runGeneration.get() == myGeneration) activeStealthDriver else null
                         }
-                        currentRecord?.let { rec ->
-                            val updatedTurns = updateLatestTurn(rec.effectiveTurns()) { last ->
-                                last.copy(finishedAtMs = endMs, summary = summary, errorMessage = null)
+                        val driverAlive = wantsStealth && driverSnapshot?.isDisplayAlive() == true
+                        val driverToCleanup: VirtualDisplayDriver?
+                        synchronized(runtimeLock) {
+                            if (runGeneration.get() != myGeneration) return
+                            val keepParked = driverAlive && activeStealthDriver === driverSnapshot
+                            val parkedDispId = if (keepParked) driverSnapshot?.displayId ?: -1 else -1
+                            if (keepParked) {
+                                scheduleIdleCleanupLocked(myGeneration)
+                                driverToCleanup = null
+                            } else {
+                                driverToCleanup = activeStealthDriver
+                                activeStealthDriver = null
+                                activeStealthSessionId = null
                             }
-                            persistRecord(
+                            updateCurrentRecordLocked(expectedRunId = runId) { rec ->
+                                val updatedTurns = updateLatestTurn(rec.effectiveTurns()) { last ->
+                                    last.copy(finishedAtMs = endMs, summary = summary, errorMessage = null)
+                                }
                                 rec.copy(
                                     status = TaskRunStatus.COMPLETED,
                                     updatedAtMs = endMs,
@@ -455,43 +549,76 @@ object AgentRuntime {
                                     finalSummary = summary,
                                     turns = updatedTurns
                                 )
-                            )
+                            }
+                            _state.update {
+                                it.copy(
+                                    isRunning = false,
+                                    parkedStealthSessionId = if (keepParked) runId else null,
+                                    virtualDisplayId = parkedDispId,
+                                    statusBanner = if (keepParked) "Completed · Screen parked" else "Completed",
+                                    finalSummary = summary,
+                                    pendingQuestion = null
+                                )
+                            }
                         }
-                        _state.update {
-                            it.copy(
-                                isRunning = false,
-                                parkedStealthSessionId = if (keepParked) runId else null,
-                                virtualDisplayId = if (keepParked) activeStealthDriver?.displayId ?: -1 else -1,
-                                statusBanner = if (keepParked) "Completed · Screen parked" else "Completed",
-                                finalSummary = summary,
-                                pendingQuestion = null
-                            )
-                        }
+                        driverToCleanup?.let { runCatching { it.cleanup() } }
                     }
 
                     override fun onError(errorMessage: String) {
-                        failCurrentRun(errorMessage, keepParkedIfAlive = wantsStealth)
+                        failCurrentRun(
+                            errorMessage = errorMessage,
+                            keepParkedIfAlive = wantsStealth,
+                            expectedGeneration = myGeneration,
+                            expectedRunId = runId
+                        )
                     }
 
                     override suspend fun awaitUserConfirmation(question: String): String? {
                         val deferred = CompletableDeferred<String?>()
-                        confirmationDeferred = deferred
-                        _state.update {
-                            it.copy(
-                                statusBanner = "Waiting for confirmation...",
-                                pendingQuestion = question
-                            )
+                        val registered = synchronized(runtimeLock) {
+                            if (runGeneration.get() != myGeneration) {
+                                false
+                            } else {
+                                confirmationDeferred?.cancel()
+                                confirmationDeferred = deferred
+                                _state.update {
+                                    it.copy(
+                                        statusBanner = "Waiting for confirmation...",
+                                        pendingQuestion = question
+                                    )
+                                }
+                                true
+                            }
                         }
+                        if (!registered) return null
                         return try {
                             deferred.await()
                         } finally {
-                            _state.update { it.copy(pendingQuestion = null) }
+                            synchronized(runtimeLock) {
+                                if (confirmationDeferred === deferred) {
+                                    confirmationDeferred = null
+                                }
+                                if (runGeneration.get() == myGeneration) {
+                                    _state.update { it.copy(pendingQuestion = null) }
+                                }
+                            }
                         }
                     }
                 }
             )
 
             brain.run(trimmedGoal, continuation)
+        }
+        val keepLaunched = synchronized(runtimeLock) {
+            if (runGeneration.get() == myGeneration) {
+                activeJob = launchedJob
+                true
+            } else {
+                false
+            }
+        }
+        if (!keepLaunched) {
+            launchedJob.cancel()
         }
     }
 
@@ -505,13 +632,18 @@ object AgentRuntime {
         return mutable
     }
 
-    private fun scheduleIdleCleanup() {
+    private fun scheduleIdleCleanupLocked(expectedGeneration: Long) {
         idleCleanupJob?.cancel()
         idleCleanupJob = scope.launch {
             delay(PARKED_DISPLAY_IDLE_TIMEOUT_MS)
-            if (!_state.value.isRunning && activeStealthDriver != null) {
+            val shouldClose = synchronized(runtimeLock) {
+                runGeneration.get() == expectedGeneration &&
+                    !_state.value.isRunning &&
+                    activeStealthDriver != null
+            }
+            if (shouldClose) {
                 Log.i("TapUseAI", "Auto-releasing idle parked VirtualDisplay after 5 minutes")
-                closeBackgroundScreen()
+                closeBackgroundScreenInternal(expectedGeneration = expectedGeneration)
             }
         }
     }
@@ -539,33 +671,84 @@ object AgentRuntime {
                 )
             )
         )
-        persistRecord(rec)
-        _selectedRunId.value = runId
-        _state.update {
-            it.copy(
-                activeRunId = runId,
-                isRunning = false,
-                currentGoal = goal,
-                statusBanner = "Error",
-                errorMessage = message
-            )
+        val oldActiveJob: Job?
+        val oldConfirmation: CompletableDeferred<String?>?
+        synchronized(runtimeLock) {
+            val errGeneration = runGeneration.incrementAndGet()
+            oldActiveJob = activeJob
+            activeJob = null
+            oldConfirmation = confirmationDeferred
+            confirmationDeferred = null
+            updateCurrentRecordLocked { prev ->
+                if (prev.status == TaskRunStatus.RUNNING) {
+                    val updatedTurns = updateLatestTurn(prev.effectiveTurns()) { last ->
+                        last.copy(
+                            finishedAtMs = now,
+                            summary = last.summary ?: "Stopped when next task failed to start."
+                        )
+                    }
+                    prev.copy(
+                        status = TaskRunStatus.STOPPED,
+                        updatedAtMs = now,
+                        finishedAtMs = now,
+                        turns = updatedTurns
+                    )
+                } else {
+                    null
+                }
+            }
+            if (activeStealthDriver != null && idleCleanupJob == null) {
+                scheduleIdleCleanupLocked(errGeneration)
+            }
+            persistRecordLocked(rec)
+            _selectedRunId.value = runId
+            _state.update {
+                it.copy(
+                    activeRunId = runId,
+                    isRunning = false,
+                    currentGoal = goal,
+                    statusBanner = "Error",
+                    errorMessage = message,
+                    pendingQuestion = null
+                )
+            }
         }
+        oldConfirmation?.complete(null)
+        oldActiveJob?.cancel()
     }
 
-    private fun failCurrentRun(errorMessage: String, keepParkedIfAlive: Boolean = false) {
+    private fun failCurrentRun(
+        errorMessage: String,
+        keepParkedIfAlive: Boolean = false,
+        expectedGeneration: Long? = null,
+        expectedRunId: String? = null
+    ) {
+        if (expectedGeneration != null && runGeneration.get() != expectedGeneration) return
         Log.e("TapUseAI", "ERROR: $errorMessage")
         val endMs = System.currentTimeMillis()
-        val keepParked = keepParkedIfAlive && activeStealthDriver?.isDisplayAlive() == true
-        if (keepParked) {
-            scheduleIdleCleanup()
-        } else {
-            cleanupStealthDriver()
+        val driverSnapshot = synchronized(runtimeLock) {
+            if (expectedGeneration != null && runGeneration.get() != expectedGeneration) return
+            activeStealthDriver
         }
-        currentRecord?.let { rec ->
-            val updatedTurns = updateLatestTurn(rec.effectiveTurns()) { last ->
-                last.copy(finishedAtMs = endMs, errorMessage = errorMessage)
+        val driverAlive = keepParkedIfAlive && driverSnapshot?.isDisplayAlive() == true
+        val driverToCleanup: VirtualDisplayDriver?
+        synchronized(runtimeLock) {
+            if (expectedGeneration != null && runGeneration.get() != expectedGeneration) return
+            val keepParked = driverAlive && activeStealthDriver === driverSnapshot
+            val parkedSession = if (keepParked) activeStealthSessionId else null
+            val parkedDispId = if (keepParked) driverSnapshot?.displayId ?: -1 else -1
+            if (keepParked) {
+                scheduleIdleCleanupLocked(expectedGeneration ?: runGeneration.get())
+                driverToCleanup = null
+            } else {
+                driverToCleanup = activeStealthDriver
+                activeStealthDriver = null
+                activeStealthSessionId = null
             }
-            persistRecord(
+            updateCurrentRecordLocked(expectedRunId = expectedRunId) { rec ->
+                val updatedTurns = updateLatestTurn(rec.effectiveTurns()) { last ->
+                    last.copy(finishedAtMs = endMs, errorMessage = errorMessage)
+                }
                 rec.copy(
                     status = TaskRunStatus.ERROR,
                     updatedAtMs = endMs,
@@ -573,74 +756,126 @@ object AgentRuntime {
                     errorMessage = errorMessage,
                     turns = updatedTurns
                 )
-            )
+            }
+            _state.update {
+                it.copy(
+                    isRunning = false,
+                    parkedStealthSessionId = parkedSession,
+                    virtualDisplayId = parkedDispId,
+                    statusBanner = "Error",
+                    errorMessage = errorMessage,
+                    pendingQuestion = null
+                )
+            }
         }
-        _state.update {
-            it.copy(
-                isRunning = false,
-                parkedStealthSessionId = if (keepParked) activeStealthSessionId else null,
-                virtualDisplayId = if (keepParked) activeStealthDriver?.displayId ?: -1 else -1,
-                statusBanner = "Error",
-                errorMessage = errorMessage,
-                pendingQuestion = null
-            )
-        }
+        driverToCleanup?.let { runCatching { it.cleanup() } }
     }
 
     fun replyToConfirmation(reply: String?) {
-        confirmationDeferred?.complete(reply)
-        confirmationDeferred = null
+        val deferred = synchronized(runtimeLock) {
+            confirmationDeferred.also { confirmationDeferred = null }
+        }
+        deferred?.complete(reply)
     }
 
     fun stop(releaseBackgroundScreen: Boolean = false) {
-        confirmationDeferred?.complete(null)
-        confirmationDeferred = null
-        activeJob?.cancel()
-        activeJob = null
-        val keepParked = !releaseBackgroundScreen && activeStealthDriver?.isDisplayAlive() == true
-        if (keepParked) {
-            scheduleIdleCleanup()
-        } else {
-            idleCleanupJob?.cancel()
-            idleCleanupJob = null
-            cleanupStealthDriver()
+        val stopGeneration: Long
+        val oldConfirmation: CompletableDeferred<String?>?
+        val oldActiveJob: Job?
+        val driverSnapshot: VirtualDisplayDriver?
+        synchronized(runtimeLock) {
+            stopGeneration = runGeneration.incrementAndGet()
+            oldConfirmation = confirmationDeferred
+            confirmationDeferred = null
+            oldActiveJob = activeJob
+            activeJob = null
+            driverSnapshot = activeStealthDriver
         }
+        oldConfirmation?.complete(null)
+        oldActiveJob?.cancel()
+
+        val driverAlive = !releaseBackgroundScreen && driverSnapshot?.isDisplayAlive() == true
+        val oldIdleJob: Job?
+        val driverToCleanup: VirtualDisplayDriver?
         val endMs = System.currentTimeMillis()
-        currentRecord?.let { rec ->
-            if (rec.status == TaskRunStatus.RUNNING) {
-                val updatedTurns = updateLatestTurn(rec.effectiveTurns()) { last ->
-                    last.copy(finishedAtMs = endMs, summary = last.summary ?: "Paused by user. Send a follow-up to continue.")
-                }
-                persistRecord(
+        synchronized(runtimeLock) {
+            if (runGeneration.get() != stopGeneration) return
+            val keepParked = driverAlive && activeStealthDriver === driverSnapshot
+            val parkedSession = if (keepParked) activeStealthSessionId else null
+            val parkedDispId = if (keepParked) driverSnapshot?.displayId ?: -1 else -1
+            if (keepParked) {
+                oldIdleJob = null
+                scheduleIdleCleanupLocked(stopGeneration)
+                driverToCleanup = null
+            } else {
+                oldIdleJob = idleCleanupJob
+                idleCleanupJob = null
+                driverToCleanup = activeStealthDriver
+                activeStealthDriver = null
+                activeStealthSessionId = null
+            }
+            updateCurrentRecordLocked { rec ->
+                if (rec.status == TaskRunStatus.RUNNING) {
+                    val updatedTurns = updateLatestTurn(rec.effectiveTurns()) { last ->
+                        last.copy(finishedAtMs = endMs, summary = last.summary ?: "Paused by user. Send a follow-up to continue.")
+                    }
                     rec.copy(
                         status = TaskRunStatus.STOPPED,
                         updatedAtMs = endMs,
                         finishedAtMs = endMs,
                         turns = updatedTurns
                     )
+                } else {
+                    null
+                }
+            }
+            _state.update {
+                it.copy(
+                    isRunning = false,
+                    parkedStealthSessionId = parkedSession,
+                    virtualDisplayId = parkedDispId,
+                    statusBanner = if (keepParked) "Paused · Screen parked" else "Stopped",
+                    pendingQuestion = null
                 )
             }
         }
-        _state.update {
-            it.copy(
-                isRunning = false,
-                parkedStealthSessionId = if (keepParked) activeStealthSessionId else null,
-                virtualDisplayId = if (keepParked) activeStealthDriver?.displayId ?: -1 else -1,
-                statusBanner = if (keepParked) "Paused · Screen parked" else "Stopped",
-                pendingQuestion = null
-            )
-        }
+        oldIdleJob?.cancel()
+        driverToCleanup?.let { runCatching { it.cleanup() } }
     }
 
     fun clearHistory() {
         if (_state.value.isRunning) return
         closeBackgroundScreen()
-        _history.value = historyRepo?.clearAll() ?: emptyList()
-        _selectedRunId.value = null
-        _state.value = AgentUiState()
+        synchronized(runtimeLock) {
+            if (_state.value.isRunning) return
+            currentRecord = null
+            _history.value = historyRepo?.clearAll() ?: emptyList()
+            _selectedRunId.value = null
+            _state.value = AgentUiState()
+        }
     }
 
-    private fun persistRecord(record: TaskRunRecord) {
+    private fun updateStateIfGeneration(
+        expectedGeneration: Long,
+        transform: (AgentUiState) -> AgentUiState
+    ) {
+        synchronized(runtimeLock) {
+            if (runGeneration.get() != expectedGeneration) return
+            _state.update(transform)
+        }
+    }
+
+    private fun updateCurrentRecordLocked(
+        expectedRunId: String? = null,
+        transform: (TaskRunRecord) -> TaskRunRecord?
+    ) {
+        val rec = currentRecord ?: return
+        if (expectedRunId != null && rec.id != expectedRunId) return
+        val updated = transform(rec) ?: return
+        persistRecordLocked(updated)
+    }
+
+    private fun persistRecordLocked(record: TaskRunRecord) {
         currentRecord = record
         val updated = historyRepo?.upsert(record) ?: run {
             val cur = _history.value.toMutableList()
@@ -651,12 +886,19 @@ object AgentRuntime {
         _history.value = updated
     }
 
-    private fun cleanupStealthDriver() {
-        activeStealthDriver?.let {
+    private fun cleanupStealthDriverIfGeneration(expectedGeneration: Long? = null) {
+        val toCleanup = synchronized(runtimeLock) {
+            if (expectedGeneration != null && runGeneration.get() != expectedGeneration) {
+                return
+            }
+            val driver = activeStealthDriver
+            activeStealthDriver = null
+            activeStealthSessionId = null
+            driver
+        }
+        toCleanup?.let {
             runCatching { it.cleanup() }
         }
-        activeStealthDriver = null
-        activeStealthSessionId = null
     }
 
     private fun buildProvider(settings: AgentSettings): LlmProvider {

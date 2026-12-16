@@ -60,11 +60,6 @@ class AdbMdnsDiscovery(context: Context) {
         } else {
             null
         }
-        val callbackExecutor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            Executors.newSingleThreadExecutor()
-        } else {
-            null
-        }
         val resolveMutex = Mutex()
         val isClosed = AtomicBoolean(false)
 
@@ -104,14 +99,14 @@ class AdbMdnsDiscovery(context: Context) {
                 if (isClosed.get()) return
                 val key = serviceKey(serviceInfo)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    val executor = callbackExecutor ?: return
                     val callbackMap = api34Callbacks ?: return
                     registerServiceInfoCallbackApi34(
                         manager = manager,
                         serviceInfo = serviceInfo,
                         serviceKey = key,
                         normalizedType = normalizedType,
-                        executor = executor,
+                        executor = nsdCallbackExecutor,
+                        isClosed = isClosed,
                         lock = lock,
                         callbackMap = callbackMap,
                         resolvedByKey = resolvedByKey,
@@ -157,7 +152,6 @@ class AdbMdnsDiscovery(context: Context) {
         }.isSuccess
         if (!started) {
             isClosed.set(true)
-            callbackExecutor?.shutdownNow()
             close()
             return@callbackFlow
         }
@@ -180,7 +174,6 @@ class AdbMdnsDiscovery(context: Context) {
                     resolvedByKey.clear()
                 }
             }
-            callbackExecutor?.shutdownNow()
         }
     }
 
@@ -230,6 +223,7 @@ class AdbMdnsDiscovery(context: Context) {
         serviceKey: String,
         normalizedType: String,
         executor: java.util.concurrent.Executor,
+        isClosed: AtomicBoolean,
         lock: Any,
         callbackMap: MutableMap<String, NsdManager.ServiceInfoCallback>,
         resolvedByKey: MutableMap<String, DiscoveredAdbService>,
@@ -242,12 +236,14 @@ class AdbMdnsDiscovery(context: Context) {
 
         val callback = object : NsdManager.ServiceInfoCallback {
             override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                if (isClosed.get()) return
                 synchronized(lock) {
                     callbackMap.remove(serviceKey)
                 }
             }
 
             override fun onServiceUpdated(updatedInfo: NsdServiceInfo) {
+                if (isClosed.get()) return
                 val addresses = updatedInfo.hostAddresses
                 val discovered = buildDiscoveredService(
                     serviceName = updatedInfo.serviceName ?: serviceInfo.serviceName.orEmpty(),
@@ -257,6 +253,7 @@ class AdbMdnsDiscovery(context: Context) {
                     localInterfaceAddresses = collectLocalInterfaceAddresses(),
                     resolvedAtMs = System.currentTimeMillis()
                 ) ?: return
+                if (isClosed.get()) return
                 synchronized(lock) {
                     resolvedByKey[serviceKey] = discovered
                 }
@@ -264,6 +261,7 @@ class AdbMdnsDiscovery(context: Context) {
             }
 
             override fun onServiceLost() {
+                if (isClosed.get()) return
                 synchronized(lock) {
                     resolvedByKey.remove(serviceKey)
                     callbackMap.remove(serviceKey)
@@ -272,13 +270,20 @@ class AdbMdnsDiscovery(context: Context) {
             }
 
             override fun onServiceInfoCallbackUnregistered() {
-                // Unregistered cleanly
+                // Async unregister confirmation from ConnectivityThread; safe to ignore after close
             }
         }
 
-        synchronized(lock) {
-            callbackMap[serviceKey] = callback
+        val shouldRegister = synchronized(lock) {
+            if (isClosed.get()) {
+                false
+            } else {
+                callbackMap[serviceKey] = callback
+                true
+            }
         }
+        if (!shouldRegister) return
+
         val registered = runCatching {
             manager.registerServiceInfoCallback(serviceInfo, executor, callback)
         }.isSuccess
@@ -286,6 +291,13 @@ class AdbMdnsDiscovery(context: Context) {
             synchronized(lock) {
                 callbackMap.remove(serviceKey, callback)
             }
+        } else if (isClosed.get()) {
+            // awaitClose ran concurrently while registerServiceInfoCallback was in flight;
+            // unregister immediately so the NsdManager callback never leaks.
+            synchronized(lock) {
+                callbackMap.remove(serviceKey, callback)
+            }
+            unregisterServiceInfoCallbackApi34(manager, callback)
         }
     }
 
@@ -352,6 +364,14 @@ class AdbMdnsDiscovery(context: Context) {
         private const val LOCAL_CANDIDATE_SETTLE_MS = 350L
         private const val LEGACY_RESOLVE_TIMEOUT_MS = 2_500L
         private const val LOOPBACK_IPV4 = "127.0.0.1"
+
+        // Shared never-shutdown daemon executor for Android 14+ NsdManager.ServiceInfoCallback.
+        // Android's ConnectivityThread delivers onServiceInfoCallbackUnregistered() asynchronously
+        // after unregisterServiceInfoCallback(); shutting down a per-flow executor causes
+        // RejectedExecutionException on ConnectivityThread and crashes the app process.
+        private val nsdCallbackExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "tapuseai-nsd-callback").apply { isDaemon = true }
+        }
 
         fun normalizeServiceType(serviceType: String): String {
             val trimmed = serviceType.trim()

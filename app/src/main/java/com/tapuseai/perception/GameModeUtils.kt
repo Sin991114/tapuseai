@@ -30,7 +30,7 @@ object GameModeUtils {
 
     /**
      * Token-optimized 16:9 image size sent to Vision LLMs:
-     * 910x512 fits inside strictly 2x1 (2) 512px vision tiles (~425 tokens vs 6 tiles ~1,105 tokens at 1280x720).
+     * 910x511 (<= 910x512) fits inside strictly 2x1 (2) 512px vision tiles (~425 tokens vs 6 tiles ~1,105 tokens at 1280x720).
      */
     const val GAME_LLM_MAX_LONG_EDGE = 910
     const val GAME_LLM_JPEG_QUALITY = 72
@@ -117,5 +117,19 @@ object GameModeUtils {
 
     fun clampPollMs(requestedMs: Long?): Long {
         return (requestedMs ?: DEFAULT_POLL_MS).coerceIn(MIN_POLL_MS, MAX_POLL_MS)
+    }
+
+    /**
+     * Matches the exact integer-truncating downscale math used by VirtualDisplayUserService.captureJpeg()
+     * and SomRenderer (never upscales beyond 1.0x).
+     */
+    fun computeScaledSize(width: Int, height: Int, maxLongEdge: Int): Pair<Int, Int> {
+        val w = width.coerceAtLeast(1)
+        val h = height.coerceAtLeast(1)
+        val cap = maxLongEdge.coerceAtLeast(1)
+        val scale = minOf(1f, cap.toFloat() / maxOf(w, h).toFloat())
+        val outW = (w * scale).toInt().coerceAtLeast(1)
+        val outH = (h * scale).toInt().coerceAtLeast(1)
+        return outW to outH
     }
 }

@@ -532,7 +532,8 @@ class ShellBridgeStateMachineTest {
             bootNonce = "a1b2c3d4e5f60708"
         )
 
-        assertTrue(cmd.contains("pkill -f tapuseai_shell_service"))
+        assertTrue(cmd.contains("pkill -f \"^tapuseai_shell_service\""))
+        assertFalse(cmd.contains("pkill -f tapuseai_shell_service"))
         assertTrue(cmd.contains("PKG_PATH=$(pm path com.tapuseai | head -n 1 | cut -d: -f2 | tr -d '\\r')"))
         assertTrue(cmd.contains("ERR_NO_PKG_PATH"))
         assertTrue(cmd.contains("BOOT_FILE=\"/data/local/tmp/.tapuseai_boot_a1b2c3d4e5f60708\""))

@@ -160,12 +160,16 @@ class TelegramGatewayService : Service() {
             updateNotification("Listening ($botLabel)")
 
             // Drain any stale pre-start updates so restarting the app does not re-run old tasks
-            runCatching {
+            try {
                 val initial = client.getUpdatesBatch(offset = -1L, timeoutSec = 0)
                 if (initial.maxUpdateId != null) {
                     nextOffset = initial.maxUpdateId + 1L
                 }
                 drainedInitial = true
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Retry drain in main loop
             }
         } catch (auth: TelegramBotClient.TelegramAuthException) {
             Log.w(TAG, "Telegram auth error: ${auth.message}")
@@ -242,11 +246,12 @@ class TelegramGatewayService : Service() {
                 return
             }
             val current = AgentRuntime.state.value
-            if (current.isRunning) {
+            if (current.isRunning || pendingRun != null) {
+                val busyDesc = current.currentGoal.ifBlank { "previous remote request" }
                 runCatching {
                     client.sendMessage(
                         msg.chatId,
-                        "⏳ TapUseAI is already running: ${current.currentGoal.take(120)}\nSend /stop first to cancel it, or /status to check progress."
+                        "⏳ TapUseAI is already running: ${busyDesc.take(120)}\nSend /stop first to cancel it, or /status to check progress."
                     )
                 }
                 return
@@ -255,9 +260,22 @@ class TelegramGatewayService : Service() {
             val transcript = try {
                 val audioBytes = client.downloadVoiceFile(msg.voice.fileId)
                 voiceTranscriber.transcribe(audioBytes, msg.voice.mimeType, settings)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 runCatching {
                     client.sendMessage(msg.chatId, "⚠️ Voice transcription failed: ${t.message}")
+                }
+                return
+            }
+            val postTranscribe = AgentRuntime.state.value
+            if (postTranscribe.isRunning || pendingRun != null) {
+                val busyDesc = postTranscribe.currentGoal.ifBlank { "active task" }
+                runCatching {
+                    client.sendMessage(
+                        msg.chatId,
+                        "⏳ TapUseAI became busy while transcribing: ${busyDesc.take(120)}\nSend /stop first, then resend."
+                    )
                 }
                 return
             }
@@ -265,6 +283,12 @@ class TelegramGatewayService : Service() {
                 "$transcript\n${msg.text}"
             } else {
                 transcript
+            }.trim()
+            if (combinedGoal.isEmpty()) {
+                runCatching {
+                    client.sendMessage(msg.chatId, "⚠️ Voice note produced an empty transcript; nothing was dispatched.")
+                }
+                return
             }
             runCatching {
                 client.sendMessage(msg.chatId, "🎤 Heard:\n$combinedGoal\n\n🚀 Dispatching in Stealth background...")
@@ -343,11 +367,12 @@ class TelegramGatewayService : Service() {
 
             is TelegramCommandParser.Command.RunGoal -> {
                 val st = AgentRuntime.state.value
-                if (st.isRunning) {
+                if (st.isRunning || pendingRun != null) {
+                    val busyDesc = st.currentGoal.ifBlank { "previous remote request" }
                     runCatching {
                         client.sendMessage(
                             msg.chatId,
-                            "⏳ TapUseAI is already running: ${st.currentGoal.take(120)}\nSend /stop first to cancel it, or /status to check progress."
+                            "⏳ TapUseAI is already running: ${busyDesc.take(120)}\nSend /stop first to cancel it, or /status to check progress."
                         )
                     }
                     return
@@ -367,6 +392,8 @@ class TelegramGatewayService : Service() {
         goal: String,
         continueSession: Boolean
     ) {
+        val trimmedGoal = goal.trim()
+        if (trimmedGoal.isEmpty()) return
         val preState = AgentRuntime.state.value
         val continueId = if (continueSession) {
             preState.parkedStealthSessionId
@@ -386,7 +413,7 @@ class TelegramGatewayService : Service() {
         val startedViaAgentFgs = runCatching {
             AgentForegroundService.start(
                 context = applicationContext,
-                goal = goal,
+                goal = trimmedGoal,
                 continueRunId = continueId
             )
             true
@@ -407,8 +434,8 @@ class TelegramGatewayService : Service() {
                 if (keepAwake) {
                     acquireTaskWakeLock()
                 }
-                updateNotification("Running remote task: ${goal.take(50)}")
-                AgentRuntime.startTask(applicationContext, goal, continueRunId = continueId)
+                updateNotification("Running remote task: ${trimmedGoal.take(50)}")
+                AgentRuntime.startTask(applicationContext, trimmedGoal, continueRunId = continueId)
             }.onFailure { err ->
                 releaseTaskWakeLock()
                 pendingRun = null

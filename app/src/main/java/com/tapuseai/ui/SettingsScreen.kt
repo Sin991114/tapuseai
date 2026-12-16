@@ -6,9 +6,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.Display
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -61,6 +63,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -139,7 +144,20 @@ fun SettingsScreen(
     }
 
     val pm = remember { context.getSystemService(PowerManager::class.java) }
-    val batteryUnrestricted = pm.isIgnoringBatteryOptimizations(context.packageName)
+    var batteryUnrestricted by remember { mutableStateOf(pm.isIgnoringBatteryOptimizations(context.packageName)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, pm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                batteryUnrestricted = pm.isIgnoringBatteryOptimizations(context.packageName)
+                ShellServiceBridge.refreshStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -282,7 +300,9 @@ fun SettingsScreen(
                             )
                         }
 
-                        adbActionFeedback?.takeIf { it.isNotBlank() }?.let { msg ->
+                        adbActionFeedback?.takeIf {
+                            it.isNotBlank() && it != stealthStatus.lastError
+                        }?.let { msg ->
                             Text(
                                 text = msg,
                                 style = MaterialTheme.typography.bodySmall,
@@ -300,8 +320,12 @@ fun SettingsScreen(
                                         stealthStatus.connectionState != StealthConnectionState.CONNECTING,
                                     onClick = {
                                         isReactivating = true
-                                        adbActionFeedback = "Connecting to Wireless Debugging (_adb-tls-connect._tcp.)..."
                                         val manualPort = manualConnectPortInput.trim().toIntOrNull()
+                                        adbActionFeedback = if (manualPort != null) {
+                                            "Connecting to Wireless Debugging on manual port $manualPort..."
+                                        } else {
+                                            "Connecting to Wireless Debugging (_adb-tls-connect._tcp.)..."
+                                        }
                                         scope.launch {
                                             val result = ShellServiceBridge.reactivateOverWifi(
                                                 context = context,
@@ -309,10 +333,15 @@ fun SettingsScreen(
                                             )
                                             adbActionFeedback = result.fold(
                                                 onSuccess = { st ->
+                                                    manualConnectPortInput = ""
                                                     "OK! uid=2000 active (versionCode=${st.serviceVersionCode})"
                                                 },
                                                 onFailure = { err ->
-                                                    err.message ?: "Reactivation failed"
+                                                    if (!ShellServiceBridge.status.value.lastError.isNullOrBlank()) {
+                                                        null
+                                                    } else {
+                                                        err.message ?: "Reactivation failed"
+                                                    }
                                                 }
                                             )
                                             isReactivating = false
@@ -477,11 +506,16 @@ fun SettingsScreen(
                                         adbActionFeedback = result.fold(
                                             onSuccess = { st ->
                                                 pairingCodeInput = ""
+                                                manualConnectPortInput = ""
                                                 showPairingPanel = false
                                                 "OK! Paired & uid=2000 active (versionCode=${st.serviceVersionCode})"
                                             },
                                             onFailure = { err ->
-                                                err.message ?: "Pairing failed"
+                                                if (!ShellServiceBridge.status.value.lastError.isNullOrBlank()) {
+                                                    null
+                                                } else {
+                                                    err.message ?: "Pairing failed"
+                                                }
                                             }
                                         )
                                         isPairing = false
@@ -522,16 +556,27 @@ fun SettingsScreen(
                             stealthTestStatus = "Testing hidden VirtualDisplay..."
                             scope.launch {
                                 val res = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val svc = ShellServiceBridge.ensureConnectedService(context)
+                                    var svc: com.tapuseai.stealth.IVirtualDisplayService? = null
+                                    var createdDisplay = false
+                                    try {
+                                        svc = ShellServiceBridge.ensureConnectedService(context)
                                             ?: error("Could not bind Stealth uid=2000 VirtualDisplayUserService")
                                         svc.setKeepAwake(draft.keepAwakeWhileLocked)
                                         val dispId = svc.ensureDisplay(1080, 2160, 420)
+                                        createdDisplay = dispId > 0
                                         delay(300)
                                         val diag = svc.diagnostics
-                                        svc.releaseDisplay()
                                         "OK! Display #$dispId ($diag)"
-                                    }.getOrElse { e -> "Failed: ${e.message}" }
+                                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                                        throw ce
+                                    } catch (e: Throwable) {
+                                        "Failed: ${e.message}"
+                                    } finally {
+                                        if (createdDisplay) {
+                                            runCatching { svc?.releaseDisplay() }
+                                        }
+                                        ShellServiceBridge.refreshStatus()
+                                    }
                                 }
                                 stealthTestStatus = res
                                 isTestingStealth = false
@@ -562,16 +607,20 @@ fun SettingsScreen(
                                             acquire(25_000L)
                                         }
                                     }.getOrNull()
+                                    var svc: com.tapuseai.stealth.IVirtualDisplayService? = null
+                                    var createdDisplay = false
                                     try {
                                         delay(5500L)
                                         val kg = context.getSystemService(KeyguardManager::class.java)
-                                        val physInteractive = pm.isInteractive
+                                        val dm = context.getSystemService(DisplayManager::class.java)
+                                        val physDisplay0On = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.state == Display.STATE_ON
                                         val physLocked = kg?.isKeyguardLocked == true
 
-                                        val svc = ShellServiceBridge.ensureConnectedService(context)
+                                        svc = ShellServiceBridge.ensureConnectedService(context)
                                             ?: error("Could not bind Stealth uid=2000 VirtualDisplayUserService")
                                         svc.setKeepAwake(true)
                                         val dispId = svc.ensureDisplay(1080, 1920, 420)
+                                        createdDisplay = dispId > 0
                                         delay(350L)
                                         svc.keepDisplayAwake()
                                         svc.launchComponent("com.android.settings/.Settings")
@@ -579,7 +628,6 @@ fun SettingsScreen(
                                         svc.keepDisplayAwake()
                                         val jpeg = svc.captureJpeg(720, 75)
                                         val diag = svc.diagnostics
-                                        svc.releaseDisplay()
 
                                         val avgLuma = if (jpeg != null && jpeg.isNotEmpty()) {
                                             val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
@@ -607,13 +655,19 @@ fun SettingsScreen(
                                             } else -1
                                         } else -1
 
-                                        val physTag = "physInteractive=$physInteractive physLocked=$physLocked"
+                                        val physTag = "phys0On=$physDisplay0On physLocked=$physLocked"
                                         val pass = avgLuma > 5 && diag.contains("state=ON")
                                         val prefix = if (pass) "PASS!" else "DIAG:"
                                         "$prefix $physTag | frame=${(jpeg?.size ?: 0) / 1024}KB avgLuma=$avgLuma | $diag"
+                                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                                        throw ce
                                     } catch (e: Throwable) {
                                         "Failed: ${e.message}"
                                     } finally {
+                                        if (createdDisplay) {
+                                            runCatching { svc?.releaseDisplay() }
+                                        }
+                                        ShellServiceBridge.refreshStatus()
                                         runCatching { if (wl?.isHeld == true) wl.release() }
                                     }
                                 }

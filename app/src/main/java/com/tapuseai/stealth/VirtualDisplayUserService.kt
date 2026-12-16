@@ -1,10 +1,14 @@
 package com.tapuseai.stealth
 
+import android.annotation.SuppressLint
+import android.content.AttributionSource
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.hardware.display.VirtualDisplayConfig
 import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
@@ -18,11 +22,14 @@ import android.view.InputDevice
 import android.view.InputEvent
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import androidx.annotation.Keep
+import androidx.annotation.RequiresApi
 import com.tapuseai.security.DisplayWindowSecurityParser
 import com.tapuseai.security.SensitiveAppPolicy
 import java.io.ByteArrayOutputStream
-import java.io.InputStreamReader
+import java.lang.reflect.InvocationTargetException
+import java.util.concurrent.Executor
 import kotlin.math.min
 import kotlin.system.exitProcess
 
@@ -47,7 +54,15 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
     }
 
     private val lock = Any()
+    private val vdmLifecycle = VdmCompanionAssociationLifecycle(
+        lock = lock,
+        companionMac = VDM_COMPANION_MAC,
+        execCommand = ::execCommand
+    )
     private var virtualDisplay: VirtualDisplay? = null
+    private var activeVirtualDevice: Any? = null
+    private var createdViaVdm: Boolean = false
+    private var displayManagerRef: DisplayManager? = null
     private var imageReader: ImageReader? = null
     private var readerThread: HandlerThread? = null
     private var readerHandler: Handler? = null
@@ -56,6 +71,7 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
     private var activeFlags: Int = 0
     private var displayGroupId: Int = -1
     private var imePolicyStatus: String = "unset"
+    @Volatile
     private var wakeStatus: String = "idle"
 
     @Volatile
@@ -79,22 +95,34 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
     private val keepAwakeHeartbeat = object : Runnable {
         override fun run() {
             if (!keepAwakeEnabled) return
-            val hasActive = synchronized(lock) { virtualDisplay != null }
+            val hasActive = synchronized(lock) { virtualDisplay != null && !vdmLifecycle.isDestroyed }
             if (!hasActive) return
             keepDisplayAwake()
             synchronized(lock) {
-                readerHandler?.postDelayed(this, KEEP_AWAKE_HEARTBEAT_MS)
+                if (keepAwakeEnabled && virtualDisplay != null && !vdmLifecycle.isDestroyed) {
+                    readerHandler?.postDelayed(this, KEEP_AWAKE_HEARTBEAT_MS)
+                }
             }
         }
     }
 
+    internal fun shutdownForExit() {
+        vdmLifecycle.destroyLocked {
+            releaseDisplayLocked()
+        }
+    }
+
     override fun destroy() {
-        releaseDisplay()
+        shutdownForExit()
         exitProcess(0)
     }
 
     override fun ensureDisplay(width: Int, height: Int, densityDpi: Int): Int {
+        require(width > 0 && height > 0 && densityDpi > 0) {
+            "Invalid virtual display geometry: ${width}x${height} @${densityDpi}dpi"
+        }
         synchronized(lock) {
+            vdmLifecycle.checkNotDestroyedLocked()
             virtualDisplay?.let { existing ->
                 val id = existing.display?.displayId ?: -1
                 if (id > 0 && width == displayWidth && height == displayHeight) {
@@ -118,11 +146,23 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
                 baseCtx
             }
             val dm = ctx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            displayManagerRef = dm
 
-            val thread = HandlerThread("TapUse-VirtualDisplay").apply { start() }
-            val handler = Handler(thread.looper)
             val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-            reader.setOnImageAvailableListener({ r ->
+            val thread = try {
+                HandlerThread("TapUse-VirtualDisplay").apply { start() }
+            } catch (t: Throwable) {
+                runCatching { reader.close() }
+                throw t
+            }
+            val handler = Handler(thread.looper)
+            var created: VirtualDisplay? = null
+            var chosenFlags = 0
+            var lastError: Throwable? = null
+            var usedVdm = false
+            var committed = false
+            try {
+                reader.setOnImageAvailableListener({ r ->
                 try {
                     val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
                     try {
@@ -132,23 +172,33 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
                         if (latestFrame != null && nowMs - lastFrameDecodeAtMs < FRAME_DECODE_INTERVAL_MS) {
                             return@setOnImageAvailableListener
                         }
+                        val imgWidth = img.width
+                        val imgHeight = img.height
+                        if (imgWidth <= 0 || imgHeight <= 0) return@setOnImageAvailableListener
                         val plane = img.planes[0]
                         val buffer = plane.buffer
                         val pixelStride = plane.pixelStride
+                        if (pixelStride <= 0) return@setOnImageAvailableListener
                         val rowStride = plane.rowStride
-                        val rowPadding = rowStride - pixelStride * width
+                        val rowPadding = (rowStride - pixelStride * imgWidth).coerceAtLeast(0)
+                        val paddedWidth = (imgWidth + rowPadding / pixelStride).coerceAtLeast(imgWidth)
                         val paddedBmp = Bitmap.createBitmap(
-                            width + rowPadding / pixelStride,
-                            height,
+                            paddedWidth,
+                            imgHeight,
                             Bitmap.Config.ARGB_8888
                         )
-                        paddedBmp.copyPixelsFromBuffer(buffer)
-                        val cropped = if (rowPadding == 0) {
-                            paddedBmp
-                        } else {
-                            Bitmap.createBitmap(paddedBmp, 0, 0, width, height).also {
-                                paddedBmp.recycle()
+                        val cropped = try {
+                            paddedBmp.copyPixelsFromBuffer(buffer)
+                            if (paddedWidth == imgWidth) {
+                                paddedBmp
+                            } else {
+                                Bitmap.createBitmap(paddedBmp, 0, 0, imgWidth, imgHeight).also {
+                                    paddedBmp.recycle()
+                                }
                             }
+                        } catch (t: Throwable) {
+                            if (!paddedBmp.isRecycled) paddedBmp.recycle()
+                            throw t
                         }
                         synchronized(lock) {
                             if (imageReader === r) {
@@ -168,69 +218,90 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
                 }
             }, handler)
 
-            // Try private + OWN_DISPLAY_GROUP first so Android assigns an independent DisplayGroup
-            // (its own PowerGroup that stays state=ON even if the physical phone screen turns off/locks!),
-            // while FLAG_TRUSTED + shell uid=2000 still allows launching any app onto it cleanly.
-            // Fall back to PUBLIC combinations if an OEM restricts private displays.
-            val flagCandidates = listOf(
-                FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
-                    FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_TRUSTED or FLAG_OWN_DISPLAY_GROUP or
-                    FLAG_ALWAYS_UNLOCKED or FLAG_TOUCH_FEEDBACK_DISABLED,
-                FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
-                    FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_TRUSTED or FLAG_OWN_DISPLAY_GROUP or
-                    FLAG_ALWAYS_UNLOCKED or FLAG_TOUCH_FEEDBACK_DISABLED,
-                FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
-                    FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_TRUSTED or FLAG_ALWAYS_UNLOCKED,
-                FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
-                    FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_TRUSTED,
-                FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or FLAG_TRUSTED,
-                FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH,
-                FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY
-            )
-
-            var created: VirtualDisplay? = null
-            var chosenFlags = 0
-            var lastError: Throwable? = null
-
-            for (flags in flagCandidates) {
-                try {
-                    created = dm.createVirtualDisplay(
-                        "TapUseAI-Stealth",
-                        width,
-                        height,
-                        densityDpi,
-                        reader.surface,
-                        flags
-                    )
-                    if (created != null) {
-                        chosenFlags = flags
-                        break
-                    }
-                } catch (t: Throwable) {
-                    lastError = t
-                    Log.w(TAG, "createVirtualDisplay flags=$flags rejected: ${t.message}")
+            // On Android 14+ (API 34+), prefer VirtualDeviceManager so OEMs like Samsung One UI 8
+            // allocate an independent DisplayGroup (> 0) and PowerGroup that stays STATE_ON even
+            // when physical Display #0 is OFF/locked.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                Process.myUid() == Process.SHELL_UID
+            ) {
+                val vdmResult = createViaVirtualDeviceManager(
+                    rawShellCtx = ctx,
+                    width = width,
+                    height = height,
+                    densityDpi = densityDpi,
+                    surface = reader.surface
+                )
+                if (vdmResult != null) {
+                    created = vdmResult.first
+                    chosenFlags = vdmResult.second
+                    usedVdm = true
                 }
             }
 
             if (created == null) {
-                reader.close()
-                thread.quitSafely()
-                throw IllegalStateException("Failed to create VirtualDisplay: ${lastError?.message}")
+                // Fallback to DisplayManager.createVirtualDisplay (API 30-33 or if VDM unavailable).
+                val flagCandidates = listOf(
+                    FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
+                        FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_TRUSTED or FLAG_OWN_DISPLAY_GROUP or
+                        FLAG_ALWAYS_UNLOCKED or FLAG_TOUCH_FEEDBACK_DISABLED,
+                    FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
+                        FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_TRUSTED or FLAG_OWN_DISPLAY_GROUP or
+                        FLAG_ALWAYS_UNLOCKED or FLAG_TOUCH_FEEDBACK_DISABLED,
+                    FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
+                        FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_TRUSTED or FLAG_ALWAYS_UNLOCKED,
+                    FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
+                        FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_TRUSTED,
+                    FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or FLAG_TRUSTED,
+                    FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH,
+                    FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY
+                )
+
+                for (flags in flagCandidates) {
+                    try {
+                        created = dm.createVirtualDisplay(
+                            "TapUseAI-Stealth",
+                            width,
+                            height,
+                            densityDpi,
+                            reader.surface,
+                            flags
+                        )
+                        if (created != null) {
+                            chosenFlags = flags
+                            break
+                        }
+                    } catch (t: Throwable) {
+                        lastError = t
+                        Log.w(TAG, "createVirtualDisplay flags=$flags rejected: ${t.message}")
+                    }
+                }
             }
 
-            virtualDisplay = created
+            val committedDisplay = created
+                ?: throw IllegalStateException("Failed to create VirtualDisplay: ${lastError?.message}")
+
+            virtualDisplay = committedDisplay
+            createdViaVdm = usedVdm
             imageReader = reader
             readerThread = thread
             readerHandler = handler
             displayWidth = width
             displayHeight = height
             activeFlags = chosenFlags
+            committed = true
+            } finally {
+                if (!committed) {
+                    runCatching { reader.setOnImageAvailableListener(null, null) }
+                    runCatching { reader.close() }
+                    runCatching { thread.quitSafely() }
+                }
+            }
 
-            val disp = created.display
+            val disp = created!!.display
             val id = disp.displayId
             imePolicyStatus = suppressImeOnDisplay(id)
             // Let LogicalDisplayMapper / DisplayPowerController settle before reading groupId & waking
-            runCatching { Thread.sleep(120) }
+            runCatching { Thread.sleep(150) }
             displayGroupId = readDisplayGroupId(disp)
 
             // If this display is isolated into its own DisplayGroup (> 0), wake & keep ONLY
@@ -250,7 +321,7 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
             val finalState = disp.state
             Log.i(
                 TAG,
-                "Created hidden VirtualDisplay id=$id groupId=$displayGroupId (${width}x${height} @${densityDpi}dpi, state=${stateName(finalState)}, flags=$chosenFlags, $imePolicyStatus, wake=$wakeStatus)"
+                "Created hidden VirtualDisplay id=$id backend=${if (usedVdm) "vdm" else "dm"} groupId=$displayGroupId (${width}x${height} @${densityDpi}dpi, state=${stateName(finalState)}, flags=$chosenFlags, $imePolicyStatus, wake=$wakeStatus)"
             )
             return id
         }
@@ -277,6 +348,7 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
     override fun setKeepAwake(enabled: Boolean) {
         keepAwakeEnabled = enabled
         synchronized(lock) {
+            if (vdmLifecycle.isDestroyed) return
             val h = readerHandler
             h?.removeCallbacks(keepAwakeHeartbeat)
             if (enabled && virtualDisplay != null && h != null) {
@@ -288,7 +360,9 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
     }
 
     override fun keepDisplayAwake(): Boolean {
+        if (!keepAwakeEnabled) return false
         val (id, groupId, state) = synchronized(lock) {
+            if (vdmLifecycle.isDestroyed) return false
             val disp = virtualDisplay?.display ?: return false
             val curId = disp.displayId
             if (displayGroupId < 0) {
@@ -296,14 +370,18 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
             }
             Triple(curId, displayGroupId, disp.state)
         }
-        if (!keepAwakeEnabled || id <= 0) return false
+        if (id <= 0) return false
         val status = powerKeeper.keepAwake(
             displayId = id,
             displayGroupId = groupId,
             currentState = state,
             inputInjector = inputManagerReflection
         )
-        wakeStatus = status
+        synchronized(lock) {
+            if (!vdmLifecycle.isDestroyed && virtualDisplay?.display?.displayId == id) {
+                wakeStatus = status
+            }
+        }
         return groupId > 0 && !status.startsWith("err")
     }
 
@@ -313,6 +391,11 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         try { imageReader?.setOnImageAvailableListener(null, null) } catch (_: Throwable) {}
         try { virtualDisplay?.release() } catch (_: Throwable) {}
         virtualDisplay = null
+        activeVirtualDevice?.let { vd ->
+            runCatching { vd.javaClass.getMethod("close").invoke(vd) }
+        }
+        activeVirtualDevice = null
+        createdViaVdm = false
         try { imageReader?.close() } catch (_: Throwable) {}
         imageReader = null
         try { readerThread?.quitSafely() } catch (_: Throwable) {}
@@ -322,8 +405,113 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         lastFrameDecodeAtMs = 0L
         cachedSecuritySnapshot = null
         lastSecurityCheckAtMs = 0L
+        activeFlags = 0
+        imePolicyStatus = "unset"
         displayGroupId = -1
         wakeStatus = "idle"
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    @SuppressLint("WrongConstant")
+    private fun createViaVirtualDeviceManager(
+        rawShellCtx: Context,
+        width: Int,
+        height: Int,
+        densityDpi: Int,
+        surface: Surface
+    ): Pair<VirtualDisplay, Int>? {
+        var createdDevice: Any? = null
+        return try {
+            val shellAttr = AttributionSource.Builder(Process.myUid())
+                .setPackageName("com.android.shell")
+                .build()
+            val shellCtx = object : ContextWrapper(rawShellCtx) {
+                override fun getApplicationContext(): Context = this
+                override fun getPackageName(): String = "com.android.shell"
+                override fun getOpPackageName(): String = "com.android.shell"
+                override fun getAttributionSource(): AttributionSource = shellAttr
+            }
+
+            val smClass = Class.forName("android.os.ServiceManager")
+            val vdmBinder = smClass.getMethod("getService", String::class.java)
+                .invoke(null, "virtualdevice") as? IBinder ?: return null
+            val ivdmStub = Class.forName("android.companion.virtual.IVirtualDeviceManager\$Stub")
+            val ivdm = ivdmStub.getMethod("asInterface", IBinder::class.java).invoke(null, vdmBinder)
+                ?: return null
+            val vdmClass = Class.forName("android.companion.virtual.VirtualDeviceManager")
+            val vdmCtor = vdmClass.getDeclaredConstructor(
+                Class.forName("android.companion.virtual.IVirtualDeviceManager"),
+                Context::class.java
+            ).apply { isAccessible = true }
+            val vdm = vdmCtor.newInstance(ivdm, shellCtx)
+
+            val paramsBuilderClass = Class.forName("android.companion.virtual.VirtualDeviceParams\$Builder")
+            val pb = paramsBuilderClass.getDeclaredConstructor().newInstance()
+            paramsBuilderClass.getMethod("setName", String::class.java).invoke(pb, "TapUseAI-VD")
+            paramsBuilderClass.getMethod("setLockState", Int::class.javaPrimitiveType).invoke(pb, 1)
+            val params = paramsBuilderClass.getMethod("build").invoke(pb)
+            val createVdMethod = vdmClass.getMethod(
+                "createVirtualDevice",
+                Int::class.javaPrimitiveType,
+                Class.forName("android.companion.virtual.VirtualDeviceParams")
+            )
+
+            var assocId = findOrCreateCompanionAssociation(forceRecreate = false)
+            if (assocId < 0) return null
+
+            createdDevice = try {
+                createVdMethod.invoke(vdm, assocId, params)
+            } catch (firstErr: Throwable) {
+                val root = (firstErr as? InvocationTargetException)?.targetException ?: firstErr
+                Log.w(TAG, "VDM createVirtualDevice(assocId=$assocId) failed (${root.message}); recreating association")
+                assocId = findOrCreateCompanionAssociation(forceRecreate = true)
+                if (assocId < 0) return null
+                createVdMethod.invoke(vdm, assocId, params)
+            } ?: return null
+
+            val vdmFlags = FLAG_PUBLIC or FLAG_OWN_CONTENT_ONLY or FLAG_SUPPORTS_TOUCH or
+                FLAG_DESTROY_CONTENT_ON_REMOVAL or FLAG_TRUSTED or FLAG_ALWAYS_UNLOCKED or
+                FLAG_TOUCH_FEEDBACK_DISABLED
+            val cfg = VirtualDisplayConfig.Builder("TapUseAI-Stealth", width, height, densityDpi)
+                .setSurface(surface)
+                .setFlags(vdmFlags)
+                .build()
+            val createDisplayMethod = createdDevice.javaClass.getMethod(
+                "createVirtualDisplay",
+                VirtualDisplayConfig::class.java,
+                Executor::class.java,
+                VirtualDisplay.Callback::class.java
+            )
+            val vd = createDisplayMethod.invoke(
+                createdDevice,
+                cfg,
+                Executor { runnable -> runnable.run() },
+                null
+            ) as? VirtualDisplay
+            if (vd == null) {
+                runCatching { createdDevice.javaClass.getMethod("close").invoke(createdDevice) }
+                return null
+            }
+
+            activeVirtualDevice = createdDevice
+            vdmLifecycle.markAssociationActiveLocked()
+            vd to vdmFlags
+        } catch (t: Throwable) {
+            val root = (t as? InvocationTargetException)?.targetException ?: t
+            Log.w(TAG, "VirtualDeviceManager display path unavailable, falling back to DisplayManager: ${root.message}")
+            createdDevice?.let { vd ->
+                runCatching { vd.javaClass.getMethod("close").invoke(vd) }
+            }
+            null
+        }
+    }
+
+    private fun findOrCreateCompanionAssociation(forceRecreate: Boolean): Int {
+        val id = vdmLifecycle.findOrCreateAssociationLocked(forceRecreate)
+        if (id < 0) {
+            Log.w(TAG, "companiondevice association unavailable (forceRecreate=$forceRecreate)")
+        }
+        return id
     }
 
     override fun inspectDisplaySecurity(): String {
@@ -365,9 +553,10 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         val frameCopy: Bitmap = synchronized(lock) {
             val src = latestFrame ?: return null
             if (src.isRecycled) return null
-            src.copy(Bitmap.Config.ARGB_8888, false)
+            src.copy(Bitmap.Config.ARGB_8888, false) ?: return null
         }
 
+        var bitmapToRecycle: Bitmap? = frameCopy
         return try {
             val w = frameCopy.width.coerceAtLeast(1)
             val h = frameCopy.height.coerceAtLeast(1)
@@ -375,17 +564,21 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
             val outW = (w * scale).toInt().coerceAtLeast(1)
             val outH = (h * scale).toInt().coerceAtLeast(1)
             val scaled = if (scale < 0.99f) {
-                Bitmap.createScaledBitmap(frameCopy, outW, outH, true).also { frameCopy.recycle() }
+                Bitmap.createScaledBitmap(frameCopy, outW, outH, true).also {
+                    frameCopy.recycle()
+                    bitmapToRecycle = it
+                }
             } else {
                 frameCopy
             }
             val baos = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(40, 95), baos)
-            scaled.recycle()
             baos.toByteArray()
         } catch (t: Throwable) {
             Log.w(TAG, "captureJpeg error: ${t.message}")
             null
+        } finally {
+            bitmapToRecycle?.let { if (!it.isRecycled) it.recycle() }
         }
     }
 
@@ -414,7 +607,13 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         } else {
             arrayOf("am", "start", "--display", id.toString(), safeComp)
         }
-        return execCommand(cmd)
+        val out = execCommand(cmd)
+        if (!out.startsWith("ERROR") &&
+            (out.contains("Error type ") || out.contains("\nError:") || out.startsWith("Error:"))
+        ) {
+            return "ERROR: $out"
+        }
+        return out
     }
 
     override fun tap(x: Float, y: Float): Boolean {
@@ -454,13 +653,50 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         return !out.startsWith("ERROR")
     }
 
+    private data class DiagnosticsSnapshot(
+        val display: Display?,
+        val displayManager: DisplayManager?,
+        val createdViaVdm: Boolean,
+        val displayWidth: Int,
+        val displayHeight: Int,
+        val activeFlags: Int,
+        val imePolicyStatus: String,
+        val displayGroupId: Int
+    )
+
     override fun getDiagnostics(): String {
-        val disp = synchronized(lock) { virtualDisplay?.display }
+        val snap = synchronized(lock) {
+            DiagnosticsSnapshot(
+                display = virtualDisplay?.display,
+                displayManager = displayManagerRef,
+                createdViaVdm = createdViaVdm,
+                displayWidth = displayWidth,
+                displayHeight = displayHeight,
+                activeFlags = activeFlags,
+                imePolicyStatus = imePolicyStatus,
+                displayGroupId = displayGroupId
+            )
+        }
+        val disp = snap.display
         val id = disp?.displayId ?: -1
         val state = disp?.state ?: -1
-        val group = if (disp != null) readDisplayGroupId(disp).also { displayGroupId = it } else displayGroupId
+        val group = if (disp != null) {
+            readDisplayGroupId(disp).also { freshGroup ->
+                synchronized(lock) {
+                    if (virtualDisplay?.display === disp) {
+                        displayGroupId = freshGroup
+                    }
+                }
+            }
+        } else {
+            snap.displayGroupId
+        }
         val hasFrame = latestFrame != null
-        return "uid=${Process.myUid()} sdk=${Build.VERSION.SDK_INT} displayId=$id groupId=$group state=${stateName(state)} size=${displayWidth}x${displayHeight} flags=$activeFlags $imePolicyStatus wake=$wakeStatus hasFrame=$hasFrame"
+        val phys0State = runCatching {
+            snap.displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.state ?: -1
+        }.getOrDefault(-1)
+        val backend = if (snap.createdViaVdm) "vdm" else "dm"
+        return "uid=${Process.myUid()} sdk=${Build.VERSION.SDK_INT} backend=$backend displayId=$id groupId=$group state=${stateName(state)} phys0=${stateName(phys0State)} size=${snap.displayWidth}x${snap.displayHeight} flags=${snap.activeFlags} ${snap.imePolicyStatus} wake=$wakeStatus hasFrame=$hasFrame"
     }
 
     private fun readDisplayGroupId(display: Display): Int {
@@ -492,6 +728,18 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
      * onto the user's physical Display #0 (default fallback behavior on secondary displays).
      */
     private fun suppressImeOnDisplay(displayId: Int): String {
+        activeVirtualDevice?.let { vd ->
+            runCatching {
+                vd.javaClass.getMethod(
+                    "setDisplayImePolicy",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType
+                ).invoke(vd, displayId, DISPLAY_IME_POLICY_HIDE)
+            }.onFailure {
+                val root = (it as? InvocationTargetException)?.targetException ?: it
+                Log.w(TAG, "VirtualDevice.setDisplayImePolicy failed: ${root.message}")
+            }
+        }
         return try {
             val smClass = Class.forName("android.os.ServiceManager")
             val binder = smClass.getMethod("getService", String::class.java).invoke(null, "window") as IBinder
@@ -514,16 +762,8 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         }
     }
 
-    private fun execCommand(args: Array<String>): String {
-        return try {
-            val proc = ProcessBuilder(*args).redirectErrorStream(true).start()
-            val output = InputStreamReader(proc.inputStream).use { it.readText() }.trim()
-            val code = proc.waitFor()
-            if (code == 0) output.ifEmpty { "OK" } else "ERROR($code): $output"
-        } catch (t: Throwable) {
-            "ERROR: ${t.message}"
-        }
-    }
+    private fun execCommand(args: Array<String>): String =
+        ShellCommandRunner.exec(args, EXEC_COMMAND_TIMEOUT_SEC)
 
     private fun resolveSystemContext(): Context? {
         return try {
@@ -765,5 +1005,7 @@ class VirtualDisplayUserService : IVirtualDisplayService.Stub {
         private const val FRAME_DECODE_INTERVAL_MS = 320L
         private const val KEEP_AWAKE_HEARTBEAT_MS = 12_000L
         private const val SECURITY_CACHE_TTL_MS = 150L
+        private const val EXEC_COMMAND_TIMEOUT_SEC = 10L
+        private const val VDM_COMPANION_MAC = "02:54:41:50:55:53"
     }
 }

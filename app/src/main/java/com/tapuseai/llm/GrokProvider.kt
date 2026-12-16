@@ -2,14 +2,12 @@ package com.tapuseai.llm
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -39,7 +37,7 @@ class GrokProvider(
             .post(payload.toString().toRequestBody(JSON_MEDIA))
             .build()
 
-        client.newCall(httpReq).execute().use { resp ->
+        client.executeCancellable(httpReq).use { resp ->
             val bodyStr = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 throw IOException("xAI Grok API error (${resp.code}): ${bodyStr.take(300)}")
@@ -84,17 +82,18 @@ class GrokProvider(
     }
 
     internal fun parseGrokResponse(bodyStr: String): LlmTurnResult {
-        val root = LlmResponseParser.lenientJson.parseToJsonElement(bodyStr).jsonObject
-        val choices = root["choices"]?.jsonArray
+        val root = LlmResponseParser.lenientJson.parseToJsonElement(bodyStr) as? JsonObject
+            ?: throw IOException("xAI Grok response is not a JSON object: ${bodyStr.take(300)}")
+        val choices = root["choices"] as? JsonArray
             ?: throw IOException("xAI Grok response missing choices: ${bodyStr.take(300)}")
-        val msg = choices.firstOrNull()?.jsonObject?.get("message")?.jsonObject
+        val msg = ((choices.firstOrNull() as? JsonObject)?.get("message") as? JsonObject)
             ?: throw IOException("xAI Grok response missing message")
-        val content = msg["content"]?.jsonPrimitive?.contentOrNull?.trim()
+        val content = LlmResponseParser.extractOpenAiMessageContent(msg)
             ?: throw IOException("xAI Grok message content is empty")
 
-        val usage = root["usage"]?.jsonObject
-        val promptTokens = usage?.get("prompt_tokens")?.jsonPrimitive?.intOrNull ?: 0
-        val outputTokens = usage?.get("completion_tokens")?.jsonPrimitive?.intOrNull ?: 0
+        val usage = root["usage"] as? JsonObject
+        val promptTokens = (usage?.get("prompt_tokens") as? JsonPrimitive)?.intOrNull ?: 0
+        val outputTokens = (usage?.get("completion_tokens") as? JsonPrimitive)?.intOrNull ?: 0
 
         val decision = LlmResponseParser.parseDecision(content)
         return LlmTurnResult(

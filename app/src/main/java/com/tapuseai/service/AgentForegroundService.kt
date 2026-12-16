@@ -50,10 +50,17 @@ class AgentForegroundService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
-                val goal = intent.getStringExtra(EXTRA_GOAL).orEmpty()
+                val goal = intent.getStringExtra(EXTRA_GOAL).orEmpty().trim()
                 val continueRunId = intent.getStringExtra(EXTRA_CONTINUE_RUN_ID)
                 Log.i(TAG, "ForegroundService starting task (continueRunId=$continueRunId): $goal")
                 startForegroundCompat("Starting: ${goal.take(60)}")
+                if (goal.isEmpty()) {
+                    Log.w(TAG, "Ignoring blank goal in AgentForegroundService")
+                    releaseCpuWakeLock()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
 
                 val keepAwake = runCatching {
                     SettingsRepository(applicationContext).load().keepAwakeWhileLocked

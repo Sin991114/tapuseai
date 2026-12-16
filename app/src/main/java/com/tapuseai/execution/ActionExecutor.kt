@@ -30,6 +30,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 /**
@@ -302,7 +303,7 @@ class ActionExecutor(private val service: AccessibilityService) {
                     return ActionResult(false, "BLOCKED_SECURITY_GATE: Refused to automate password input field on virtual display #$displayId.")
                 }
                 targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                val existing = targetNode.text?.toString().orEmpty()
+                val existing = if (targetNode.isShowingHintText) "" else targetNode.text?.toString().orEmpty()
                 val finalPayload = if (replace || existing.isEmpty()) text else "$existing\n$text"
                 val args = Bundle().apply {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalPayload)
@@ -411,7 +412,7 @@ class ActionExecutor(private val service: AccessibilityService) {
                     return ActionResult(false, "BLOCKED_SECURITY_GATE: Refused to automate password input field.")
                 }
                 targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                val existing = targetNode.text?.toString().orEmpty()
+                val existing = if (targetNode.isShowingHintText) "" else targetNode.text?.toString().orEmpty()
                 val finalPayload = if (replace || existing.isEmpty()) text else "$existing\n$text"
 
                 val args = Bundle().apply {
@@ -521,26 +522,36 @@ class ActionExecutor(private val service: AccessibilityService) {
         )
     }
 
-    private suspend fun dispatchTap(x: Float, y: Float): Boolean = suspendCancellableCoroutine { cont ->
-        val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 65L)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        val dispatched = service.dispatchGesture(
-            gesture,
-            object : AccessibilityService.GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) {
-                    if (cont.isActive) cont.resume(true)
-                }
+    private suspend fun dispatchTap(x: Float, y: Float): Boolean {
+        val safeX = x.coerceAtLeast(0f)
+        val safeY = y.coerceAtLeast(0f)
+        return withTimeoutOrNull(3_000L) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                val dispatched = try {
+                    val path = Path().apply { moveTo(safeX, safeY) }
+                    val stroke = GestureDescription.StrokeDescription(path, 0L, 65L)
+                    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+                    service.dispatchGesture(
+                        gesture,
+                        object : AccessibilityService.GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(true)
+                            }
 
-                override fun onCancelled(gestureDescription: GestureDescription?) {
-                    if (cont.isActive) cont.resume(false)
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(false)
+                            }
+                        },
+                        null
+                    )
+                } catch (_: Throwable) {
+                    false
                 }
-            },
-            null
-        )
-        if (!dispatched && cont.isActive) {
-            cont.resume(false)
-        }
+                if (!dispatched && cont.isActive) {
+                    cont.resume(false)
+                }
+            }
+        } ?: false
     }
 
     private suspend fun dispatchSwipe(
@@ -549,31 +560,44 @@ class ActionExecutor(private val service: AccessibilityService) {
         endX: Float,
         endY: Float,
         durationMs: Long
-    ): Boolean = suspendCancellableCoroutine { cont ->
-        val path = Path().apply {
-            moveTo(startX, startY)
-            // Slight mid-curve looks natural and avoids Android edge-back triggers
-            val ctrlX = (startX + endX) / 2f + 8f
-            val ctrlY = (startY + endY) / 2f
-            quadTo(ctrlX, ctrlY, endX, endY)
-        }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        val dispatched = service.dispatchGesture(
-            gesture,
-            object : AccessibilityService.GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) {
-                    if (cont.isActive) cont.resume(true)
-                }
+    ): Boolean {
+        val sx = startX.coerceAtLeast(0f)
+        val sy = startY.coerceAtLeast(0f)
+        val ex = endX.coerceAtLeast(0f)
+        val ey = endY.coerceAtLeast(0f)
+        val safeDuration = durationMs.coerceIn(1L, 5_000L)
+        return withTimeoutOrNull(safeDuration + 3_000L) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                val dispatched = try {
+                    val path = Path().apply {
+                        moveTo(sx, sy)
+                        // Slight mid-curve looks natural and avoids Android edge-back triggers
+                        val ctrlX = ((sx + ex) / 2f + 8f).coerceAtLeast(0f)
+                        val ctrlY = ((sy + ey) / 2f).coerceAtLeast(0f)
+                        quadTo(ctrlX, ctrlY, ex, ey)
+                    }
+                    val stroke = GestureDescription.StrokeDescription(path, 0L, safeDuration)
+                    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+                    service.dispatchGesture(
+                        gesture,
+                        object : AccessibilityService.GestureResultCallback() {
+                            override fun onCompleted(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(true)
+                            }
 
-                override fun onCancelled(gestureDescription: GestureDescription?) {
-                    if (cont.isActive) cont.resume(false)
+                            override fun onCancelled(gestureDescription: GestureDescription?) {
+                                if (cont.isActive) cont.resume(false)
+                            }
+                        },
+                        null
+                    )
+                } catch (_: Throwable) {
+                    false
                 }
-            },
-            null
-        )
-        if (!dispatched && cont.isActive) {
-            cont.resume(false)
-        }
+                if (!dispatched && cont.isActive) {
+                    cont.resume(false)
+                }
+            }
+        } ?: false
     }
 }

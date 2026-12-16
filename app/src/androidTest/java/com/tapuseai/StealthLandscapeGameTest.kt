@@ -5,6 +5,7 @@ import android.util.Base64
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.tapuseai.perception.GameModeUtils
 import com.tapuseai.protocol.AgentAction
 import com.tapuseai.protocol.ScreenObservation
 import com.tapuseai.stealth.ShellServiceBridge
@@ -22,7 +23,8 @@ import java.io.File
  * Live hardware smoke test on an Android 11+ device with built-in Wireless ADB uid=2000 active:
  * Verifies Stealth VirtualDisplay (1600x900 landscape, imePolicy=2),
  * launching a landscape 3D game strictly inside the hidden display,
- * and rendering the pure-vision 0..1000 cyan coordinate ruler grid.
+ * and rendering the v0.8+ hybrid OCR / pure-vision 0..1000 coordinate ruler grid
+ * scaled to [GameModeUtils.GAME_LLM_MAX_LONG_EDGE] (<= 2 vision tiles).
  */
 @RunWith(AndroidJUnit4::class)
 class StealthLandscapeGameTest {
@@ -43,13 +45,16 @@ class StealthLandscapeGameTest {
 
             val diag = svc.getDiagnostics()
             Log.i(TAG, "Landscape VirtualDisplay diagnostics: $diag")
-            assertTrue("Expected 1600x900 display: $diag", diag.contains("1600x900"))
+            assertTrue(
+                "Expected ${GameModeUtils.LANDSCAPE_WIDTH}x${GameModeUtils.LANDSCAPE_HEIGHT} display: $diag",
+                diag.contains("${GameModeUtils.LANDSCAPE_WIDTH}x${GameModeUtils.LANDSCAPE_HEIGHT}")
+            )
             assertTrue("Expected imePolicy=2: $diag", diag.contains("imePolicy=2"))
 
             val emptyObs = ScreenObservation(
                 timestampMs = System.currentTimeMillis(),
-                screenWidthPx = 1600,
-                screenHeightPx = 900,
+                screenWidthPx = GameModeUtils.LANDSCAPE_WIDTH,
+                screenHeightPx = GameModeUtils.LANDSCAPE_HEIGHT,
                 isWideScreen = true,
                 isSplitScreen = false,
                 targetWindows = emptyList(),
@@ -83,17 +88,39 @@ class StealthLandscapeGameTest {
 
             assertNotNull("Should capture a rendered Star Rail frame on hidden display", finalObs)
             val obs = finalObs!!
-            assertEquals(1600, obs.screenWidthPx)
-            assertEquals(900, obs.screenHeightPx)
-            assertTrue("Prompt should announce PURE_VISION_GAME_MODE", obs.compactUiPrompt.contains("PURE_VISION_GAME_MODE"))
+            assertEquals(GameModeUtils.LANDSCAPE_WIDTH, obs.screenWidthPx)
+            assertEquals(GameModeUtils.LANDSCAPE_HEIGHT, obs.screenHeightPx)
+            assertTrue(
+                "Prompt should announce OCR_HYBRID_GAME_MODE or PURE_VISION_GAME_MODE: ${obs.compactUiPrompt.take(200)}",
+                obs.compactUiPrompt.contains("OCR_HYBRID_GAME_MODE") ||
+                    obs.compactUiPrompt.contains("PURE_VISION_GAME_MODE")
+            )
 
             val bytes = Base64.decode(obs.somImageBase64!!, Base64.DEFAULT)
             val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             assertNotNull("Decoded JPEG must be valid", bmp)
-            Log.i(TAG, "Captured Star Rail Grid JPEG: ${bmp!!.width}x${bmp.height}, ${bytes.size / 1024}KB")
-            assertEquals(1280, bmp.width)
-            assertEquals(720, bmp.height)
-            bmp.recycle()
+            val decoded = bmp!!
+            try {
+                Log.i(TAG, "Captured Star Rail Grid JPEG: ${decoded.width}x${decoded.height}, ${bytes.size / 1024}KB")
+                // Exact two-stage VirtualDisplayDriver pipeline:
+                // 1600x900 -> captureJpeg(1280) = 1280x720 -> SomRenderer(910) = 910x511 (<= 512px tile row)
+                val (capW, capH) = GameModeUtils.computeScaledSize(
+                    GameModeUtils.LANDSCAPE_WIDTH,
+                    GameModeUtils.LANDSCAPE_HEIGHT,
+                    GameModeUtils.GAME_OCR_CAPTURE_LONG_EDGE
+                )
+                val (expectedWidth, expectedHeight) = GameModeUtils.computeScaledSize(
+                    capW,
+                    capH,
+                    GameModeUtils.GAME_LLM_MAX_LONG_EDGE
+                )
+                assertEquals(expectedWidth, decoded.width)
+                assertEquals(expectedHeight, decoded.height)
+                assertTrue("Scaled width must fit within 2x512px vision tiles: ${decoded.width}", decoded.width <= 1024)
+                assertTrue("Scaled height must fit within a single 512px vision tile row: ${decoded.height}", decoded.height <= 512)
+            } finally {
+                decoded.recycle()
+            }
 
             val outDir = context.getExternalFilesDir(null) ?: context.cacheDir
             val outFile = File(outDir, "hsr_stealth_grid_preview.jpg")

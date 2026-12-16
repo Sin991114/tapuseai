@@ -24,6 +24,7 @@ import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -42,7 +43,7 @@ class AdbProtocolAndPairingTest {
 
     @Test
     fun pairingCryptoDerivesHkdfKeyAndFormatsLittleEndianNonce() {
-        val sharedSecret = ByteArray(32) { i -> (i * 7 + 3).toByte() }
+        val sharedSecret = ByteArray(64) { i -> (i * 7 + 3).toByte() }
         val derived = AdbPairingCrypto.deriveAes128GcmKey(sharedSecret)
         assertEquals(16, derived.size)
 
@@ -56,8 +57,8 @@ class AdbProtocolAndPairingTest {
         assertArrayEquals(expectedKey, derived)
 
         try {
-            AdbPairingCrypto.deriveAes128GcmKey(ByteArray(31))
-            fail("Expected IllegalArgumentException for 31-byte sharedSecret")
+            AdbPairingCrypto.deriveAes128GcmKey(ByteArray(32))
+            fail("Expected IllegalArgumentException for 32-byte sharedSecret")
         } catch (_: IllegalArgumentException) {
             // Expected
         }
@@ -286,6 +287,46 @@ class AdbProtocolAndPairingTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun adbCommandConstantsMatchLittleEndianAsciiAndAcceptSkipChecksumZero() {
+        fun leAscii(cmd: Int): String {
+            val bytes = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(cmd).array()
+            return String(bytes, StandardCharsets.US_ASCII)
+        }
+        assertEquals("CNXN", leAscii(AdbTlsClient.A_CNXN))
+        assertEquals("STLS", leAscii(AdbTlsClient.A_STLS))
+        assertEquals("AUTH", leAscii(AdbTlsClient.A_AUTH))
+        assertEquals("OPEN", leAscii(AdbTlsClient.A_OPEN))
+        assertEquals("OKAY", leAscii(AdbTlsClient.A_OKAY))
+        assertEquals("WRTE", leAscii(AdbTlsClient.A_WRTE))
+        assertEquals("CLSE", leAscii(AdbTlsClient.A_CLSE))
+
+        // Protocol >= 0x01000001 (A_VERSION_SKIP_CHECKSUM) sends data_check = 0 for non-empty payloads
+        val payload = "device::features=shell_v2\u0000".toByteArray(StandardCharsets.UTF_8)
+        val skipChecksumRaw = ByteBuffer.allocate(24 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(AdbTlsClient.A_CNXN)
+            .putInt(AdbTlsClient.A_VERSION)
+            .putInt(1048576)
+            .putInt(payload.size)
+            .putInt(0) // data_check == 0 (skip checksum)
+            .putInt(AdbTlsClient.A_CNXN xor -1)
+            .put(payload)
+            .array()
+        val parsed = AdbPacket.readFrom(DataInputStream(skipChecksumRaw.inputStream()))
+        assertEquals(AdbTlsClient.A_CNXN, parsed.command)
+        assertArrayEquals(payload, parsed.data)
+
+        // Non-zero mismatched checksum must still be rejected
+        val badChecksumRaw = skipChecksumRaw.copyOf()
+        ByteBuffer.wrap(badChecksumRaw).order(ByteOrder.LITTLE_ENDIAN).putInt(16, 12345)
+        try {
+            AdbPacket.readFrom(DataInputStream(badChecksumRaw.inputStream()))
+            fail("Expected IOException for non-zero mismatched checksum")
+        } catch (_: java.io.IOException) {
+            // Expected
+        }
+    }
+
+    @Test
     fun tlsClientUpgradesViaStlsAndReassemblesFragmentedShellV2SubPackets(): Unit = runBlocking<Unit> {
         val keyManager = AdbKeyManager(InMemoryAdbKeyStorage())
         val identity = keyManager.getOrCreateIdentity()
@@ -387,6 +428,161 @@ class AdbProtocolAndPairingTest {
             assertEquals("hello world\n", result.stdout)
             assertEquals("warn-msg\n", result.stderr)
             assertEquals(5, serverFuture.get(5, TimeUnit.SECONDS).size)
+        } finally {
+            runCatching { serverSocket.close() }
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun tlsClientCancelOrTimeoutDuringPostStlsReadDoesNotMisclassifyAsAuthRejected(): Unit = runBlocking<Unit> {
+        val keyManager = AdbKeyManager(InMemoryAdbKeyStorage())
+        keyManager.getOrCreateIdentity()
+        val serverSslContext = createServerSslContext(keyManager)
+        val serverSocket = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).apply {
+            soTimeout = 5_000
+        }
+        val handshakeDone = java.util.concurrent.CountDownLatch(1)
+
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            executor.submit {
+                runCatching {
+                    serverSocket.accept().use { raw ->
+                        raw.soTimeout = 5_000
+                        val plainIn = DataInputStream(raw.getInputStream())
+                        val plainOut = raw.getOutputStream()
+                        AdbPacket.readFrom(plainIn)
+                        plainOut.write(AdbPacket(AdbTlsClient.A_STLS, AdbTlsClient.A_STLS_VERSION, 0).encode())
+                        plainOut.flush()
+                        AdbPacket.readFrom(plainIn)
+
+                        val sslSocket = (serverSslContext.socketFactory.createSocket(
+                            raw,
+                            raw.inetAddress.hostAddress,
+                            raw.port,
+                            true
+                        ) as SSLSocket).apply {
+                            useClientMode = false
+                            needClientAuth = true
+                            soTimeout = 5_000
+                            startHandshake()
+                        }
+                        handshakeDone.countDown()
+                        // Stall without sending post-TLS A_CNXN while client is cancelled mid-TLS read
+                        Thread.sleep(2_500)
+                        sslSocket.close()
+                    }
+                }
+            }
+
+            val client = AdbTlsClient(keyManager)
+            var thrown: Throwable? = null
+            val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                try {
+                    client.connect(
+                        host = "127.0.0.1",
+                        port = serverSocket.localPort,
+                        timeoutMs = 5_000L
+                    ).close()
+                } catch (t: Throwable) {
+                    thrown = t
+                }
+            }
+            assertTrue("TLS handshake did not complete in time", handshakeDone.await(3, TimeUnit.SECONDS))
+            kotlinx.coroutines.delay(80)
+            job.cancel()
+            job.join()
+
+            assertFalse(
+                "Cancelled post-STLS read must NOT be misclassified as AdbAuthRejectedException: $thrown",
+                thrown is AdbAuthRejectedException
+            )
+            assertTrue(
+                "Expected CancellationException on cancel, got: $thrown",
+                thrown is kotlinx.coroutines.CancellationException
+            )
+        } finally {
+            runCatching { serverSocket.close() }
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun tlsClientPreservesShellResultWhenPeerClosesImmediatelyAfterClse(): Unit = runBlocking<Unit> {
+        val keyManager = AdbKeyManager(InMemoryAdbKeyStorage())
+        val serverSslContext = createServerSslContext(keyManager)
+        val serverSocket = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).apply {
+            soTimeout = 5_000
+        }
+
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            val serverFuture = executor.submit {
+                serverSocket.accept().use { raw ->
+                    raw.soTimeout = 5_000
+                    val plainIn = DataInputStream(raw.getInputStream())
+                    val plainOut = raw.getOutputStream()
+
+                    assertEquals(AdbTlsClient.A_CNXN, AdbPacket.readFrom(plainIn).command)
+                    plainOut.write(AdbPacket(AdbTlsClient.A_STLS, AdbTlsClient.A_STLS_VERSION, 0).encode())
+                    plainOut.flush()
+                    assertEquals(AdbTlsClient.A_STLS, AdbPacket.readFrom(plainIn).command)
+
+                    val sslSocket = (serverSslContext.socketFactory.createSocket(
+                        raw,
+                        raw.inetAddress.hostAddress,
+                        raw.port,
+                        true
+                    ) as SSLSocket).apply {
+                        useClientMode = false
+                        needClientAuth = true
+                        soTimeout = 5_000
+                        startHandshake()
+                    }
+                    val tlsIn = DataInputStream(sslSocket.inputStream)
+                    val tlsOut = sslSocket.outputStream
+
+                    tlsOut.write(
+                        AdbPacket(
+                            AdbTlsClient.A_CNXN,
+                            AdbTlsClient.A_VERSION,
+                            65536,
+                            "device::features=shell_v2\u0000".toByteArray(StandardCharsets.UTF_8)
+                        ).encode()
+                    )
+                    tlsOut.flush()
+
+                    val openPkt = AdbPacket.readFrom(tlsIn)
+                    val localId = openPkt.arg0
+                    val remoteId = 88
+                    tlsOut.write(AdbPacket(AdbTlsClient.A_OKAY, remoteId, localId).encode())
+                    tlsOut.flush()
+
+                    val payload = buildShellV2SubPacket(1, "done\n".toByteArray(StandardCharsets.UTF_8)) +
+                        buildShellV2SubPacket(3, byteArrayOf(0))
+                    tlsOut.write(AdbPacket(AdbTlsClient.A_WRTE, remoteId, localId, payload).encode())
+                    tlsOut.flush()
+                    assertEquals(AdbTlsClient.A_OKAY, AdbPacket.readFrom(tlsIn).command)
+
+                    // Send A_CLSE and immediately tear down the socket without waiting for client's A_CLSE ack
+                    tlsOut.write(AdbPacket(AdbTlsClient.A_CLSE, remoteId, localId).encode())
+                    tlsOut.flush()
+                    sslSocket.close()
+                }
+            }
+
+            val client = AdbTlsClient(keyManager)
+            val result = client.connectAndExec(
+                host = "127.0.0.1",
+                port = serverSocket.localPort,
+                command = "echo done",
+                timeoutMs = 5_000L
+            )
+            serverFuture.get(5, TimeUnit.SECONDS)
+            assertEquals(0, result.exitCode)
+            assertEquals("done\n", result.stdout)
+            assertEquals("", result.stderr)
         } finally {
             runCatching { serverSocket.close() }
             executor.shutdownNow()
@@ -772,8 +968,8 @@ class AdbProtocolAndPairingTest {
 
             val serverSpake = Spake2Context(
                 role = Spake2Role.SERVER,
-                myName = "adb pair server".toByteArray(StandardCharsets.US_ASCII),
-                theirName = "adb pair client".toByteArray(StandardCharsets.US_ASCII)
+                myName = "adb pair server\u0000".toByteArray(StandardCharsets.US_ASCII),
+                theirName = "adb pair client\u0000".toByteArray(StandardCharsets.US_ASCII)
             )
             val serverPassword = serverCode.toByteArray(StandardCharsets.US_ASCII) + ekm
             val bobMsg = serverSpake.generateMessage(serverPassword)

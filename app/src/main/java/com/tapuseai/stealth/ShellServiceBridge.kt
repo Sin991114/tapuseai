@@ -36,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -161,22 +162,21 @@ class StealthBridgeCoordinator(
     @Volatile
     private var lastConnectPort: Int? = null
 
-    fun ensureInitialized() {
+    fun ensureInitialized(triggerAutoRebind: Boolean = true) {
         val shouldAttemptRebind: Boolean
         synchronized(stateLock) {
             if (initialized) return
             initialized = true
             val storedPaired = storage.getString(KEY_PAIRED)
-            pairedFlag = when (storedPaired) {
-                "true" -> true
-                "false" -> false
-                else -> keyManager.hasPersistedIdentity()
-            }
+            // Only mark paired when an actual pairing (or binder registration) succeeded.
+            // A failed first-time pairing already generates and persists an RSA keypair before
+            // connecting, so keyManager.hasPersistedIdentity() alone must NOT imply paired=true.
+            pairedFlag = storedPaired == "true"
             activeAuthToken = storage.getString(KEY_ACTIVE_AUTH_TOKEN)?.takeIf { it.isNotBlank() }
             activeRebindToken = storage.getString(KEY_REBIND_TOKEN)?.takeIf { it.isNotBlank() }
             activeRebindPort = storage.getString(KEY_REBIND_PORT)?.toIntOrNull() ?: -1
             lastConnectPort = storage.getString(KEY_LAST_CONNECT_PORT)?.toIntOrNull()
-            shouldAttemptRebind = activeBinder == null && canAttemptFastRebindLocked()
+            shouldAttemptRebind = triggerAutoRebind && activeBinder == null && canAttemptFastRebindLocked()
         }
         refreshStatus()
         if (shouldAttemptRebind) {
@@ -255,9 +255,12 @@ class StealthBridgeCoordinator(
             pending = pendingAuthToken
             active = activeAuthToken
         }
-        val matchesPending = !pending.isNullOrBlank() && constantTimeEquals(providedToken, pending)
-        val matchesActive = !active.isNullOrBlank() && constantTimeEquals(providedToken, active)
-        return matchesPending || matchesActive
+        // When a fresh daemon launch is awaiting registration, reject tokens belonging to a
+        // previous/dying daemon so it cannot hijack the pending registration slot.
+        if (!pending.isNullOrBlank()) {
+            return constantTimeEquals(providedToken, pending)
+        }
+        return !active.isNullOrBlank() && constantTimeEquals(providedToken, active)
     }
 
     fun onBinderRegistered(
@@ -273,9 +276,15 @@ class StealthBridgeCoordinator(
             logger("W", msg)
             runCatching { handle.releaseDisplay() }
             runCatching { handle.destroy() }
+            val deferredToCancel: CompletableDeferred<StealthBinderHandle?>?
             synchronized(stateLock) {
+                if (!pendingAuthToken.isNullOrBlank() && !constantTimeEquals(authToken, pendingAuthToken!!)) {
+                    return
+                }
                 pendingAuthToken = null
                 pendingRebindToken = null
+                deferredToCancel = pendingBinderDeferred
+                pendingBinderDeferred = null
                 clearPersistedRebindLocked()
             }
             _status.update {
@@ -288,14 +297,21 @@ class StealthBridgeCoordinator(
                     lastError = msg
                 )
             }
-            pendingBinderDeferred?.complete(null)
+            deferredToCancel?.complete(null)
             return
         }
 
         val pingOk = runCatching { handle.pingBinder() }.getOrDefault(false)
         if (!pingOk) {
             logger("W", "Registered Binder failed pingBinder()")
-            pendingBinderDeferred?.complete(null)
+            val deferredToCancel = synchronized(stateLock) {
+                if (pendingAuthToken.isNullOrBlank() || constantTimeEquals(authToken, pendingAuthToken!!)) {
+                    pendingBinderDeferred.also { pendingBinderDeferred = null }
+                } else {
+                    null
+                }
+            }
+            deferredToCancel?.complete(null)
             return
         }
 
@@ -304,13 +320,25 @@ class StealthBridgeCoordinator(
         }.getOrDefault(false)
         if (!deathLinked) {
             logger("W", "Registered Binder died before linkToDeath completed")
-            pendingBinderDeferred?.complete(null)
+            val deferredToCancel = synchronized(stateLock) {
+                if (pendingAuthToken.isNullOrBlank() || constantTimeEquals(authToken, pendingAuthToken!!)) {
+                    pendingBinderDeferred.also { pendingBinderDeferred = null }
+                } else {
+                    null
+                }
+            }
+            deferredToCancel?.complete(null)
             return
         }
 
         val previousHandle: StealthBinderHandle?
         val deferredToComplete: CompletableDeferred<StealthBinderHandle?>?
         synchronized(stateLock) {
+            if (!pendingAuthToken.isNullOrBlank() && !constantTimeEquals(authToken, pendingAuthToken!!)) {
+                logger("W", "Ignoring stale Binder registration while awaiting newer daemon token")
+                runCatching { handle.unlinkToDeath() }
+                return
+            }
             previousHandle = activeBinder
             activeBinder = handle
             boundVersionCode = versionCode
@@ -338,6 +366,7 @@ class StealthBridgeCoordinator(
             }
 
             deferredToComplete = pendingBinderDeferred
+            pendingBinderDeferred = null
         }
 
         if (previousHandle != null && previousHandle !== handle) {
@@ -403,7 +432,7 @@ class StealthBridgeCoordinator(
         pairingCode: String,
         connectPortOverride: Int? = null
     ): Result<StealthDaemonStatus> = operationMutex.withLock {
-        ensureInitialized()
+        ensureInitialized(triggerAutoRebind = false)
         val trimmedCode = pairingCode.trim()
         if (trimmedCode.isEmpty()) {
             val err = IllegalArgumentException("Enter the 6-digit pairing code")
@@ -454,12 +483,12 @@ class StealthBridgeCoordinator(
     suspend fun reactivateOverWifi(
         manualConnectPort: Int? = null
     ): Result<StealthDaemonStatus> = operationMutex.withLock {
-        ensureInitialized()
+        ensureInitialized(triggerAutoRebind = false)
         reactivateLocked(manualConnectPort)
     }
 
     suspend fun ensureConnectedHandle(timeoutMs: Long = REBIND_TIMEOUT_MS): StealthBinderHandle? {
-        ensureInitialized()
+        ensureInitialized(triggerAutoRebind = false)
         val existing = getLiveValidHandle()
         if (existing != null) return existing
 
@@ -611,6 +640,9 @@ class StealthBridgeCoordinator(
             oldHandle = activeBinder
             activeBinder = null
             boundVersionCode = 0
+            clearPersistedRebindLocked()
+            pendingBinderDeferred?.complete(null)
+            pendingBinderDeferred = null
         }
         if (oldHandle != null) {
             runCatching { oldHandle.unlinkToDeath() }
@@ -639,6 +671,7 @@ class StealthBridgeCoordinator(
             synchronized(stateLock) {
                 pendingAuthToken = authToken
                 pendingRebindToken = rebindToken
+                pendingBinderDeferred?.complete(null)
                 pendingBinderDeferred = deferred
             }
 
@@ -945,7 +978,8 @@ class StealthBridgeCoordinator(
             require(bootNonce.matches(Regex("[0-9a-fA-F]+"))) { "Invalid bootNonce format" }
             val bootFile = "/data/local/tmp/.tapuseai_boot_$bootNonce"
             return buildString {
-                append("pkill -f tapuseai_shell_service >/dev/null 2>&1 || true; ")
+                // Anchor to argv[0] so `pkill -f` never kills this `sh -c` launch command itself!
+                append("pkill -f \"^tapuseai_shell_service\" >/dev/null 2>&1 || true; ")
                 append("PKG_PATH=$(pm path ").append(packageName).append(" | head -n 1 | cut -d: -f2 | tr -d '\\r'); ")
                 append("[ -n \"\$PKG_PATH\" ] || { echo \"ERR_NO_PKG_PATH\" >&2; exit 1; }; ")
                 append("BOOT_FILE=\"").append(bootFile).append("\"; ")
@@ -993,10 +1027,10 @@ object ShellServiceBridge {
         refreshStatus()
     }
 
-    fun ensureInitialized(context: Context) {
+    fun ensureInitialized(context: Context, triggerAutoRebind: Boolean = true) {
         val existing = coordinator
         if (existing != null) {
-            existing.ensureInitialized()
+            existing.ensureInitialized(triggerAutoRebind)
             return
         }
         val created = synchronized(initLock) {
@@ -1055,7 +1089,7 @@ object ShellServiceBridge {
             }
             coord
         }
-        created.ensureInitialized()
+        created.ensureInitialized(triggerAutoRebind)
         _status.value = created.status.value
     }
 
@@ -1075,7 +1109,7 @@ object ShellServiceBridge {
         pairingCode: String,
         connectPortOverride: Int? = null
     ): Result<StealthDaemonStatus> {
-        ensureInitialized(context)
+        ensureInitialized(context, triggerAutoRebind = false)
         val coord = coordinator!!
         return coord.pairAndActivate(
             pairingHost = pairingHost,
@@ -1089,14 +1123,14 @@ object ShellServiceBridge {
         context: Context,
         manualConnectPort: Int? = null
     ): Result<StealthDaemonStatus> {
-        ensureInitialized(context)
+        ensureInitialized(context, triggerAutoRebind = false)
         val coord = coordinator!!
         return coord.reactivateOverWifi(manualConnectPort = manualConnectPort)
     }
 
     suspend fun ensureConnectedService(context: Context? = null): IVirtualDisplayService? {
         if (context != null) {
-            ensureInitialized(context)
+            ensureInitialized(context, triggerAutoRebind = false)
         }
         val coord = coordinator ?: return null
         return coord.ensureConnectedService()
@@ -1145,7 +1179,7 @@ object ShellServiceBridge {
         authToken: String
     ) {
         if (context != null) {
-            ensureInitialized(context)
+            ensureInitialized(context, triggerAutoRebind = false)
         }
         val coord = coordinator ?: return
         coord.onBinderRegistered(
@@ -1210,6 +1244,9 @@ object ShellServiceBridge {
         private suspend fun sendCommand(port: Int, line: String): Boolean = withContext(Dispatchers.IO) {
             if (port !in 1..65535) return@withContext false
             val socket = Socket()
+            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion {
+                runCatching { socket.close() }
+            }
             try {
                 val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
                 socket.connect(InetSocketAddress(loopback, port), CONTROL_CONNECT_TIMEOUT_MS)
@@ -1220,9 +1257,13 @@ object ShellServiceBridge {
                 val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
                 val reply = reader.readLine()?.trim().orEmpty()
                 reply.startsWith("OK")
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Throwable) {
+                coroutineContext.ensureActive()
                 false
             } finally {
+                cancelHandle?.dispose()
                 runCatching { socket.close() }
             }
         }

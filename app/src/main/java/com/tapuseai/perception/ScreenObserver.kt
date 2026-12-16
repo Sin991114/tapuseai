@@ -405,10 +405,10 @@ class ScreenObserver(private val service: AccessibilityService) {
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
         val isPasswordNode = node.isPassword
-        val text = if (isPasswordNode) {
-            if (node.text.isNullOrEmpty()) "" else OtpRedactor.REDACTED_PASSWORD
-        } else {
-            node.text?.toString().orEmpty()
+        val text = when {
+            isPasswordNode -> if (node.text.isNullOrEmpty()) "" else OtpRedactor.REDACTED_PASSWORD
+            node.isShowingHintText -> ""
+            else -> node.text?.toString().orEmpty()
         }
         val desc = node.contentDescription?.toString().orEmpty()
         val hint = node.hintText?.toString().orEmpty()
@@ -518,15 +518,25 @@ class ScreenObserver(private val service: AccessibilityService) {
                         val buffer = screenshot.hardwareBuffer
                         val colorSpace = screenshot.colorSpace
                         val bitmap = try {
-                            Bitmap.wrapHardwareBuffer(buffer, colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
+                            val wrapped = Bitmap.wrapHardwareBuffer(buffer, colorSpace)
+                            try {
+                                wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                            } finally {
+                                wrapped?.recycle()
+                            }
                         } finally {
                             buffer.close()
                         }
                         if (cont.isActive) {
-                            cont.resume(
-                                if (bitmap != null) ScreenshotOutcome.Success(bitmap)
-                                else ScreenshotOutcome.Failed(-1)
-                            )
+                            if (bitmap != null) {
+                                cont.resume(ScreenshotOutcome.Success(bitmap)) { _, outcome, _ ->
+                                    runCatching { outcome.bitmap.recycle() }
+                                }
+                            } else {
+                                cont.resume(ScreenshotOutcome.Failed(-1))
+                            }
+                        } else {
+                            bitmap?.recycle()
                         }
                     }
 

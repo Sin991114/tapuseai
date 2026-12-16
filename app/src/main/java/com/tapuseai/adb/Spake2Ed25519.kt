@@ -40,13 +40,26 @@ class Spake2Context(
 
         val sha512 = MessageDigest.getInstance("SHA-512")
         val pwHash = sha512.digest(password)
-        val w = Ed25519SpakeGroup.decodeLittleEndian(pwHash).mod(Ed25519SpakeGroup.ORDER_L)
+        var w = Ed25519SpakeGroup.decodeLittleEndian(pwHash).mod(Ed25519SpakeGroup.ORDER_L)
+        // BoringSSL spake25519.cc password_scalar cofactor-clearing adjustment:
+        // BoringSSL's M and N have order 8*L, so add multiples of L so (w & 7) == 0.
+        if (w.testBit(0)) w = w.add(Ed25519SpakeGroup.ORDER_L)
+        if (w.testBit(1)) w = w.add(Ed25519SpakeGroup.ORDER_L.shiftLeft(1))
+        if (w.testBit(2)) w = w.add(Ed25519SpakeGroup.ORDER_L.shiftLeft(2))
 
-        val xBytes = fixedRandom?.copyOf() ?: ByteArray(32).also { secureRandom.nextBytes(it) }
-        // Curve25519/Ed25519 clamping ensures 8 | x (clears subgroup cofactor)
-        xBytes[0] = (xBytes[0].toInt() and 0xF8).toByte()
-        xBytes[31] = ((xBytes[31].toInt() and 0x3F) or 0x40).toByte()
-        val x = Ed25519SpakeGroup.decodeLittleEndian(xBytes)
+        val x = if (fixedRandom != null) {
+            val xBytes = fixedRandom.copyOf()
+            // Curve25519/Ed25519 clamping ensures 8 | x (clears subgroup cofactor)
+            xBytes[0] = (xBytes[0].toInt() and 0xF8).toByte()
+            xBytes[31] = ((xBytes[31].toInt() and 0x3F) or 0x40).toByte()
+            Ed25519SpakeGroup.decodeLittleEndian(xBytes)
+        } else {
+            // BoringSSL SPAKE2_generate_msg: 64 random bytes -> sc_reduce(mod L) -> left_shift_3 (*8)
+            val rand64 = ByteArray(64).also { secureRandom.nextBytes(it) }
+            Ed25519SpakeGroup.decodeLittleEndian(rand64)
+                .mod(Ed25519SpakeGroup.ORDER_L)
+                .shiftLeft(3)
+        }
 
         val myMask = if (role == Spake2Role.CLIENT) Ed25519SpakeGroup.POINT_M else Ed25519SpakeGroup.POINT_N
         val xB = Ed25519SpakeGroup.scalarMult(Ed25519SpakeGroup.POINT_B, x)
@@ -94,16 +107,16 @@ class Spake2Context(
             bobMsg = myMessage
         }
 
-        val sha256 = MessageDigest.getInstance("SHA-256")
-        updateLengthPrefixed(sha256, aliceName)
-        updateLengthPrefixed(sha256, bobName)
-        updateLengthPrefixed(sha256, aliceMsg)
-        updateLengthPrefixed(sha256, bobMsg)
-        updateLengthPrefixed(sha256, kBytes)
-        updateLengthPrefixed(sha256, passwordHash)
+        val sha512 = MessageDigest.getInstance("SHA-512")
+        updateLengthPrefixed(sha512, aliceName)
+        updateLengthPrefixed(sha512, bobName)
+        updateLengthPrefixed(sha512, aliceMsg)
+        updateLengthPrefixed(sha512, bobMsg)
+        updateLengthPrefixed(sha512, kBytes)
+        updateLengthPrefixed(sha512, passwordHash)
 
         stateCompleted = true
-        return sha256.digest()
+        return sha512.digest()
     }
 
     private fun updateLengthPrefixed(digest: MessageDigest, item: ByteArray) {
@@ -131,15 +144,15 @@ object Ed25519SpakeGroup {
 
     val IDENTITY: EdPoint = EdPoint(BigInteger.ZERO, BigInteger.ONE, BigInteger.ONE, BigInteger.ZERO)
 
-    // BoringSSL spake25519 standard generators (32-byte compressed Ed25519 encodings)
+    // BoringSSL crypto/curve25519/spake25519.cc standard generators (32-byte compressed Ed25519 encodings)
     val POINT_B: EdPoint = decodePoint(
         hexToBytes("5866666666666666666666666666666666666666666666666666666666666666")
     )
     val POINT_M: EdPoint = decodePoint(
-        hexToBytes("d048032c6ea0b6d697ddc2e86bda85a33adac920f1bf18e1b0c6d166a5cecdaf")
+        hexToBytes("5ada7e4bf6ddd9adb6626d32131c6b5c51a1e347a3478f53cfcf441b88eed12e")
     )
     val POINT_N: EdPoint = decodePoint(
-        hexToBytes("d3bfb518f44f3430f29d0c92af503865a1ed3281dc69b35dd868ba85f886c4ab")
+        hexToBytes("10e3df0ae37d8e7a99b5fe74b44672103dbddcbd06af680d71329a11693bc778")
     )
 
     data class EdPoint(

@@ -3,15 +3,16 @@ package com.tapuseai.telegram
 import com.tapuseai.data.AgentSettings
 import com.tapuseai.llm.GeminiProvider
 import com.tapuseai.llm.LlmResponseParser
+import com.tapuseai.llm.executeCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -50,7 +51,7 @@ class TelegramVoiceTranscriber(
             .post(payload.toString().toRequestBody(JSON_MEDIA))
             .build()
 
-        client.newCall(req).execute().use { resp ->
+        client.executeCancellable(req).use { resp ->
             val bodyStr = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 throw IOException("Voice transcription API error (${resp.code}): ${bodyStr.take(240)}")
@@ -87,19 +88,20 @@ class TelegramVoiceTranscriber(
     }
 
     internal fun parseTranscriptResponse(bodyStr: String): String {
-        val root = LlmResponseParser.lenientJson.parseToJsonElement(bodyStr).jsonObject
-        val parts = root["candidates"]?.jsonArray
-            ?.firstOrNull()?.jsonObject
-            ?.get("content")?.jsonObject
-            ?.get("parts")?.jsonArray
+        val root = LlmResponseParser.lenientJson.parseToJsonElement(bodyStr) as? JsonObject
+            ?: throw IOException("Voice transcription response is not a JSON object")
+        val parts = ((((root["candidates"] as? JsonArray)
+            ?.firstOrNull() as? JsonObject)
+            ?.get("content") as? JsonObject)
+            ?.get("parts") as? JsonArray)
             ?: throw IOException("Voice transcription missing response parts")
         val nonThought = parts.mapNotNull { part ->
-            val obj = part.jsonObject
-            if (obj["thought"]?.jsonPrimitive?.booleanOrNull == true) null
-            else obj["text"]?.jsonPrimitive?.contentOrNull
+            val obj = part as? JsonObject ?: return@mapNotNull null
+            if ((obj["thought"] as? JsonPrimitive)?.booleanOrNull == true) null
+            else (obj["text"] as? JsonPrimitive)?.contentOrNull
         }
         val effective = nonThought.ifEmpty {
-            parts.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+            parts.mapNotNull { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.contentOrNull }
         }
         val text = effective
             .joinToString(" ")

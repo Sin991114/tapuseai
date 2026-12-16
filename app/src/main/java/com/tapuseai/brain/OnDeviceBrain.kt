@@ -184,6 +184,7 @@ class OnDeviceBrain(
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     consecutiveErrors++
                     val errMsg = e.message ?: e::class.java.simpleName
                     callbacks.onStep(
@@ -469,6 +470,7 @@ class OnDeviceBrain(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             callbacks.onError(e.message ?: e::class.java.simpleName)
         }
     }

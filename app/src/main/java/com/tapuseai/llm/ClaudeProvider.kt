@@ -2,14 +2,13 @@ package com.tapuseai.llm
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -40,7 +39,7 @@ class ClaudeProvider(
             .post(payload.toString().toRequestBody(JSON_MEDIA))
             .build()
 
-        client.newCall(httpReq).execute().use { resp ->
+        client.executeCancellable(httpReq).use { resp ->
             val bodyStr = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 throw IOException("Claude API error (${resp.code}): ${bodyStr.take(300)}")
@@ -81,19 +80,20 @@ class ClaudeProvider(
     }
 
     internal fun parseClaudeResponse(bodyStr: String): LlmTurnResult {
-        val root = LlmResponseParser.lenientJson.parseToJsonElement(bodyStr).jsonObject
-        val contentArr = root["content"]?.jsonArray
+        val root = LlmResponseParser.lenientJson.parseToJsonElement(bodyStr) as? JsonObject
+            ?: throw IOException("Claude response is not a JSON object: ${bodyStr.take(300)}")
+        val contentArr = root["content"] as? JsonArray
             ?: throw IOException("Claude response missing content: ${bodyStr.take(300)}")
         val combinedText = contentArr.mapNotNull { block ->
-            val obj = block.jsonObject
-            if (obj["type"]?.jsonPrimitive?.contentOrNull == "text") {
-                obj["text"]?.jsonPrimitive?.contentOrNull
+            val obj = block as? JsonObject ?: return@mapNotNull null
+            if ((obj["type"] as? JsonPrimitive)?.contentOrNull == "text") {
+                (obj["text"] as? JsonPrimitive)?.contentOrNull
             } else null
         }.joinToString("\n").trim()
 
-        val usage = root["usage"]?.jsonObject
-        val promptTokens = usage?.get("input_tokens")?.jsonPrimitive?.intOrNull ?: 0
-        val outputTokens = usage?.get("output_tokens")?.jsonPrimitive?.intOrNull ?: 0
+        val usage = root["usage"] as? JsonObject
+        val promptTokens = (usage?.get("input_tokens") as? JsonPrimitive)?.intOrNull ?: 0
+        val outputTokens = (usage?.get("output_tokens") as? JsonPrimitive)?.intOrNull ?: 0
 
         val decision = LlmResponseParser.parseDecision(combinedText)
         return LlmTurnResult(
